@@ -1,20 +1,25 @@
+mod writing;
+
 use std::net::SocketAddr;
 
 use netfiles_identity::NodeId;
 use netfiles_net::{Connection, Endpoint, RecvStream, SendStream, TlsCredentials, connect};
 use netfiles_proto::{
-    Attrs, FileId, FsStats, Hello, HelloReply, MAX_READ_LEN, NameCase, PROTOCOL_VERSION, Reply,
-    Request, Response, ShareName, Welcome, read_frame, write_frame,
+    Attrs, Entry, FileId, FsStats, Hello, HelloReply, MAX_READ_LEN, NameCase, PROTOCOL_VERSION,
+    Reply, Request, Response, ShareAccess, ShareName, ShareRoot, Welcome, read_frame, write_frame,
 };
 
 use crate::ClientError;
 use crate::inodes::{Inode, InodeTable};
+use crate::versions::WriteVersions;
 
 pub struct Client {
     connection: Connection,
     _control: (SendStream, RecvStream),
     name_case: NameCase,
+    access: ShareAccess,
     inodes: InodeTable,
+    versions: WriteVersions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,12 +61,14 @@ impl Client {
                 });
             }
         };
-        let root = root_of(&welcome, share)?;
+        let offered = offered_share(&welcome, share)?;
         Ok(Self {
             connection,
             _control: (send, recv),
             name_case: welcome.name_case,
-            inodes: InodeTable::with_root(root),
+            access: offered.access,
+            inodes: InodeTable::with_root(offered.root),
+            versions: WriteVersions::default(),
         })
     }
 
@@ -69,15 +76,17 @@ impl Client {
         self.name_case
     }
 
+    pub fn access(&self) -> ShareAccess {
+        self.access
+    }
+
     pub async fn lookup(&self, parent: Inode, name: &str) -> Result<(Inode, Attrs), ClientError> {
         let request = Request::Lookup {
             parent: self.file_of(parent)?,
             name: name.to_owned(),
         };
-        match self.call(request).await? {
-            Reply::Entry(entry) => Ok((self.inodes.inode_of(entry.file), entry.attrs)),
-            _ => Err(ClientError::UnexpectedReply),
-        }
+        let entry = self.entry_reply(request).await?;
+        Ok((self.inodes.inode_of(entry.file), entry.attrs))
     }
 
     pub async fn get_attr(&self, inode: Inode) -> Result<Attrs, ClientError> {
@@ -160,6 +169,20 @@ impl Client {
             .ok_or(ClientError::UnknownInode(inode.0))
     }
 
+    async fn entry_reply(&self, request: Request) -> Result<Entry, ClientError> {
+        match self.call(request).await? {
+            Reply::Entry(entry) => Ok(entry),
+            _ => Err(ClientError::UnexpectedReply),
+        }
+    }
+
+    async fn done_reply(&self, request: Request) -> Result<(), ClientError> {
+        match self.call(request).await? {
+            Reply::Done => Ok(()),
+            _ => Err(ClientError::UnexpectedReply),
+        }
+    }
+
     async fn call(&self, request: Request) -> Result<Reply, ClientError> {
         let (mut send, mut recv) = self.connection.open_bi().await?;
         write_frame(&mut send, &request).await?;
@@ -169,11 +192,13 @@ impl Client {
     }
 }
 
-fn root_of(welcome: &Welcome, share: &ShareName) -> Result<FileId, ClientError> {
+fn offered_share<'a>(
+    welcome: &'a Welcome,
+    share: &ShareName,
+) -> Result<&'a ShareRoot, ClientError> {
     welcome
         .shares
         .iter()
         .find(|offered| &offered.name == share)
-        .map(|offered| offered.root)
         .ok_or_else(|| ClientError::ShareNotOffered(share.clone()))
 }

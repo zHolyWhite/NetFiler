@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use fuser::{Config, MountOption, Session, SessionUnmounter};
-use netfiles_client::Client;
+use netfiles_client::{Client, ShareAccess};
 use tokio::runtime::Handle;
 
 use crate::attr::MountOwner;
@@ -16,17 +16,19 @@ pub struct MountedShare {
     unmounter: SessionUnmounter,
 }
 
-fn read_only_options() -> Config {
+fn mount_options(access: ShareAccess) -> Config {
     let mut config = Config::default();
     config.mount_options = vec![
         MountOption::FSName(FILESYSTEM_NAME.to_owned()),
         MountOption::Subtype(FILESYSTEM_NAME.to_owned()),
-        MountOption::RO,
         MountOption::NoDev,
         MountOption::NoSuid,
         MountOption::NoAtime,
         MountOption::DefaultPermissions,
     ];
+    if access == ShareAccess::ReadOnly {
+        config.mount_options.push(MountOption::RO);
+    }
     config
 }
 
@@ -34,8 +36,9 @@ impl MountedShare {
     pub fn mount(client: Arc<Client>, mountpoint: &Path) -> io::Result<Self> {
         let runtime = Handle::try_current().map_err(io::Error::other)?;
         let owner = MountOwner::of_this_process()?;
+        let options = mount_options(client.access());
         let filesystem = NetFilesystem::new(client, runtime, owner);
-        let mut session = Session::new(filesystem, mountpoint, &read_only_options())?;
+        let mut session = Session::new(filesystem, mountpoint, &options)?;
         let unmounter = session.unmount_callable();
         Ok(Self { session, unmounter })
     }

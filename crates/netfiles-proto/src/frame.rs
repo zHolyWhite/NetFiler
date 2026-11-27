@@ -51,7 +51,7 @@ mod tests {
     use super::{FrameError, read_frame, write_frame};
     use crate::{
         Attrs, Data, Entry, FileId, FileKind, FileVersion, FsError, MAX_FRAME_LEN, MAX_READ_LEN,
-        Reply, Request, Response, UnixMode,
+        MAX_WRITE_LEN, Reply, Request, Response, UnixMode,
     };
 
     fn sample_attrs() -> Attrs {
@@ -97,6 +97,19 @@ mod tests {
         }));
         write_frame(&mut writer, &response).await.unwrap();
         assert_eq!(read_frame::<Response>(&mut reader).await.unwrap(), response);
+    }
+
+    #[tokio::test]
+    async fn largest_write_fits_in_a_frame() {
+        let (mut writer, mut reader) = tokio::io::duplex(8 * 1024 * 1024);
+        let request = Request::Write {
+            file: FileId(1),
+            offset: u64::MAX,
+            bytes: vec![0xCD; MAX_WRITE_LEN as usize],
+            expected: sample_attrs().version,
+        };
+        write_frame(&mut writer, &request).await.unwrap();
+        assert_eq!(read_frame::<Request>(&mut reader).await.unwrap(), request);
     }
 
     #[tokio::test]

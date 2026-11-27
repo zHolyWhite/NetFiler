@@ -1,16 +1,20 @@
 mod access;
 mod attrs;
 mod error;
+mod file_locks;
 mod file_table;
 mod host;
 mod io_error;
+mod modes;
+mod mtime;
 mod names;
 mod relative_path;
 mod server;
 mod share;
 
-pub use access::{Access, PeerAccess};
+pub use access::PeerAccess;
 pub use error::HostError;
 pub use host::Host;
+pub use netfiles_proto::ShareAccess;
 pub use server::serve;
 pub use share::Share;

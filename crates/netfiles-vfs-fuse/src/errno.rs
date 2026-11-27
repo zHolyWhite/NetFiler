@@ -19,6 +19,12 @@ fn errno_of_fs(error: FsError) -> Errno {
         FsError::NotADirectory => Errno::ENOTDIR,
         FsError::IsADirectory => Errno::EISDIR,
         FsError::InvalidName | FsError::InvalidArgument => Errno::EINVAL,
+        FsError::AlreadyExists => Errno::EEXIST,
+        FsError::NotEmpty => Errno::ENOTEMPTY,
+        FsError::NoSpace => Errno::ENOSPC,
+        FsError::ReadOnly => Errno::EROFS,
+        FsError::Stale => Errno::ESTALE,
+        FsError::CrossDevice => Errno::EXDEV,
         FsError::Io => Errno::EIO,
     }
 }

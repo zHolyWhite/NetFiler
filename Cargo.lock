@@ -754,12 +754,14 @@ dependencies = [
  "netfiles-net",
  "netfiles-proto",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]
 name = "netfiles-host"
 version = "0.0.0"
 dependencies = [
+ "cap-primitives",
  "cap-std",
  "fs4",
  "netfiles-identity",
@@ -792,6 +794,7 @@ dependencies = [
  "netfiles-identity",
  "netfiles-net",
  "netfiles-proto",
+ "netfiles-vfs-fuse",
  "tempfile",
  "tokio",
 ]

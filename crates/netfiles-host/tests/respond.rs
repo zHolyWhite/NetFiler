@@ -1,89 +1,13 @@
-use std::collections::HashMap;
+mod fixture;
+
 use std::fs;
 
-use netfiles_host::{Access, Host, PeerAccess, Share};
-use netfiles_identity::NodeKey;
+use fixture::fixture;
+use netfiles_host::PeerAccess;
 use netfiles_proto::{
-    DirPage, Entry, FileId, FileKind, FsError, Hello, HelloReply, MAX_DIR_PAGE_ENTRIES,
-    MAX_READ_LEN, PROTOCOL_VERSION, ProtocolVersion, Reply, Request, ShareName, Welcome,
+    FileId, FileKind, FsError, Hello, HelloReply, MAX_DIR_PAGE_ENTRIES, MAX_READ_LEN,
+    PROTOCOL_VERSION, ProtocolVersion, Reply, Request, ShareAccess,
 };
-
-struct Fixture {
-    _state: tempfile::TempDir,
-    share_dir: tempfile::TempDir,
-    host: Host,
-    reader: PeerAccess,
-}
-
-fn share_name() -> ShareName {
-    ShareName::try_from("storage".to_string()).unwrap()
-}
-
-fn fixture() -> Fixture {
-    let state = tempfile::tempdir().unwrap();
-    let share_dir = tempfile::tempdir().unwrap();
-    let peer = NodeKey::load_or_create(&state.path().join("peer.key"))
-        .unwrap()
-        .node_id();
-    let reader = PeerAccess::new(HashMap::from([(share_name(), Access::ReadOnly)]));
-    let share = Share::open(share_name(), share_dir.path().to_path_buf()).unwrap();
-    let host = Host::new(
-        vec![share],
-        HashMap::from([(peer, reader.clone())]),
-        &state.path().join("files.redb"),
-    )
-    .unwrap();
-    Fixture {
-        _state: state,
-        share_dir,
-        host,
-        reader,
-    }
-}
-
-impl Fixture {
-    fn welcome(&self, access: &PeerAccess) -> Welcome {
-        let hello = Hello {
-            version: PROTOCOL_VERSION,
-        };
-        match self.host.greet(access, &hello) {
-            HelloReply::Welcome(welcome) => welcome,
-            other => panic!("{other:?}"),
-        }
-    }
-
-    fn root(&self) -> FileId {
-        self.welcome(&self.reader).shares[0].root
-    }
-
-    fn ask(&self, request: Request) -> Result<Reply, FsError> {
-        self.host.respond(&self.reader, request)
-    }
-
-    fn lookup(&self, parent: FileId, name: &str) -> Result<Entry, FsError> {
-        match self.ask(Request::Lookup {
-            parent,
-            name: name.into(),
-        })? {
-            Reply::Entry(entry) => Ok(entry),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    fn page(&self, dir: FileId, cursor: Option<String>) -> DirPage {
-        match self.ask(Request::ReadDir { dir, cursor }).unwrap() {
-            Reply::DirPage(page) => page,
-            other => panic!("{other:?}"),
-        }
-    }
-
-    fn read(&self, file: FileId, offset: u64, len: u32) -> Result<Vec<u8>, FsError> {
-        match self.ask(Request::Read { file, offset, len })? {
-            Reply::Data(data) => Ok(data.bytes),
-            other => panic!("{other:?}"),
-        }
-    }
-}
 
 #[test]
 fn lists_files_and_directories_sorted_with_attrs() {
@@ -229,5 +153,18 @@ fn refuses_other_protocol_versions() {
         HelloReply::Unsupported {
             version: PROTOCOL_VERSION
         }
+    );
+}
+
+#[test]
+fn welcome_tells_each_peer_its_access() {
+    let fx = fixture();
+    assert_eq!(
+        fx.welcome(&fx.reader).shares[0].access,
+        ShareAccess::ReadOnly
+    );
+    assert_eq!(
+        fx.welcome(&fx.writer).shares[0].access,
+        ShareAccess::ReadWrite
     );
 }

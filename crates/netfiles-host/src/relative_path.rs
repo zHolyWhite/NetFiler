@@ -24,6 +24,16 @@ impl RelativePath {
         }
     }
 
+    pub fn components(&self) -> impl Iterator<Item = &str> {
+        self.0.split('/').filter(|name| !name.is_empty())
+    }
+
+    pub fn moved(&self, from: &RelativePath, to: &RelativePath) -> Self {
+        self.components()
+            .skip(from.components().count())
+            .fold(to.clone(), |path, name| path.join(name))
+    }
+
     pub fn to_fs_path(&self) -> PathBuf {
         if self.0.is_empty() {
             PathBuf::from(".")
@@ -52,5 +62,14 @@ mod tests {
             path.to_fs_path(),
             ["docs", "plan.md"].iter().collect::<PathBuf>()
         );
+    }
+
+    #[test]
+    fn moving_replaces_the_prefix() {
+        let from = RelativePath::root().join("a");
+        let to = RelativePath::root().join("z").join("new");
+        let inside = from.join("b").join("c.txt");
+        assert_eq!(inside.moved(&from, &to).as_stored(), "z/new/b/c.txt");
+        assert_eq!(from.moved(&from, &to), to);
     }
 }

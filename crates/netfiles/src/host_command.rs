@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use netfiles_host::{Access, Host, PeerAccess, Share};
+use netfiles_host::{Host, PeerAccess, Share, ShareAccess};
 use netfiles_identity::{NodeId, NodeKey};
 use netfiles_net::{TlsCredentials, bind_host};
 
@@ -72,9 +72,9 @@ fn peer_access(config: &Config) -> HashMap<NodeId, PeerAccess> {
         .collect()
 }
 
-fn access_of(level: AccessLevel) -> Access {
+fn access_of(level: AccessLevel) -> ShareAccess {
     match level {
-        AccessLevel::ReadOnly => Access::ReadOnly,
-        AccessLevel::ReadWrite => Access::ReadWrite,
+        AccessLevel::ReadOnly => ShareAccess::ReadOnly,
+        AccessLevel::ReadWrite => ShareAccess::ReadWrite,
     }
 }

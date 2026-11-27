@@ -3,8 +3,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use cap_std::fs::Metadata;
 use netfiles_proto::{Attrs, FileKind, FileVersion, UnixMode};
 
-const UNVERSIONED: u64 = 0;
-
 pub fn shareable_kind(metadata: &Metadata) -> Option<FileKind> {
     let file_type = metadata.file_type();
     if file_type.is_dir() {
@@ -16,7 +14,7 @@ pub fn shareable_kind(metadata: &Metadata) -> Option<FileKind> {
     }
 }
 
-pub fn attrs_of(kind: FileKind, metadata: &Metadata) -> Attrs {
+pub fn attrs_of(kind: FileKind, metadata: &Metadata, generation: u64) -> Attrs {
     Attrs {
         kind,
         mode: mode_of(kind, metadata),
@@ -26,7 +24,7 @@ pub fn attrs_of(kind: FileKind, metadata: &Metadata) -> Attrs {
                 .map(|time| nanos_since_epoch(time.into_std()))
                 .unwrap_or_default(),
             size: metadata.len(),
-            generation: UNVERSIONED,
+            generation,
         },
     }
 }

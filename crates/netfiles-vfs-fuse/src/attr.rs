@@ -14,12 +14,17 @@ pub struct MountOwner {
 }
 
 impl MountOwner {
+    pub fn new(uid: u32, gid: u32) -> Self {
+        Self { uid, gid }
+    }
+
     pub fn of_this_process() -> std::io::Result<Self> {
         let metadata = std::fs::metadata("/proc/self")?;
-        Ok(Self {
-            uid: metadata.uid(),
-            gid: metadata.gid(),
-        })
+        Ok(Self::new(metadata.uid(), metadata.gid()))
+    }
+
+    pub fn accepts(self, uid: Option<u32>, gid: Option<u32>) -> bool {
+        uid.is_none_or(|uid| uid == self.uid) && gid.is_none_or(|gid| gid == self.gid)
     }
 }
 

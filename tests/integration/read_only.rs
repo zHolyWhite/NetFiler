@@ -1,72 +1,15 @@
-use std::collections::HashMap;
+mod network;
+
 use std::fs;
-use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
-use netfiles_client::{Client, ClientError, FileKind, FsError, Inode};
-use netfiles_host::{Access, Host, PeerAccess, Share};
-use netfiles_identity::NodeKey;
-use netfiles_net::{TlsCredentials, bind_client, bind_host};
+use netfiles_client::{ClientError, FileKind, FsError, Inode, ShareAccess};
 use netfiles_proto::ShareName;
-
-struct Network {
-    _keys: tempfile::TempDir,
-    share_dir: tempfile::TempDir,
-    host_key: NodeKey,
-    client_credentials: TlsCredentials,
-    address: SocketAddr,
-}
-
-fn storage() -> ShareName {
-    ShareName::try_from("storage".to_string()).unwrap()
-}
-
-async fn start_host() -> Network {
-    let keys = tempfile::tempdir().unwrap();
-    let share_dir = tempfile::tempdir().unwrap();
-    let host_key = NodeKey::load_or_create(&keys.path().join("host.key")).unwrap();
-    let client_key = NodeKey::load_or_create(&keys.path().join("client.key")).unwrap();
-    let access = PeerAccess::new(HashMap::from([(storage(), Access::ReadOnly)]));
-    let host = Host::new(
-        vec![Share::open(storage(), share_dir.path().to_path_buf()).unwrap()],
-        HashMap::from([(client_key.node_id(), access)]),
-        &keys.path().join("files.redb"),
-    )
-    .unwrap();
-    let endpoint = bind_host(
-        &TlsCredentials::from_node_key(&host_key).unwrap(),
-        host.known_peers(),
-        SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
-    )
-    .unwrap();
-    let address = endpoint.local_addr().unwrap();
-    tokio::spawn(netfiles_host::serve(Arc::new(host), endpoint));
-    Network {
-        _keys: keys,
-        share_dir,
-        client_credentials: TlsCredentials::from_node_key(&client_key).unwrap(),
-        host_key,
-        address,
-    }
-}
-
-impl Network {
-    async fn mount(&self, share: &ShareName) -> Result<Client, ClientError> {
-        let endpoint = bind_client(self.address).unwrap();
-        Client::connect(
-            &endpoint,
-            &self.client_credentials,
-            self.host_key.node_id(),
-            self.address,
-            share,
-        )
-        .await
-    }
-}
+use network::{start_host, storage};
 
 #[tokio::test]
 async fn browses_and_reads_a_share() {
-    let network = start_host().await;
+    let network = start_host(ShareAccess::ReadOnly).await;
     let root = network.share_dir.path();
     fs::create_dir(root.join("docs")).unwrap();
     fs::write(
@@ -97,7 +40,7 @@ async fn browses_and_reads_a_share() {
 
 #[tokio::test]
 async fn reads_larger_than_one_request() {
-    let network = start_host().await;
+    let network = start_host(ShareAccess::ReadOnly).await;
     let content: Vec<u8> = (0..3 * 1024 * 1024 + 17).map(|i| (i % 251) as u8).collect();
     fs::write(network.share_dir.path().join("big.bin"), &content).unwrap();
     let client = network.mount(&storage()).await.unwrap();
@@ -108,7 +51,7 @@ async fn reads_larger_than_one_request() {
 
 #[tokio::test]
 async fn serves_many_requests_in_parallel() {
-    let network = start_host().await;
+    let network = start_host(ShareAccess::ReadOnly).await;
     for index in 0..64 {
         fs::write(
             network.share_dir.path().join(format!("{index}.txt")),
@@ -133,7 +76,7 @@ async fn serves_many_requests_in_parallel() {
 
 #[tokio::test]
 async fn host_errors_reach_the_client() {
-    let network = start_host().await;
+    let network = start_host(ShareAccess::ReadOnly).await;
     let client = network.mount(&storage()).await.unwrap();
     let missing = client.lookup(Inode::ROOT, "missing").await;
     assert!(matches!(missing, Err(ClientError::Fs(FsError::NotFound))));
@@ -143,7 +86,7 @@ async fn host_errors_reach_the_client() {
 
 #[tokio::test]
 async fn shares_without_access_are_not_offered() {
-    let network = start_host().await;
+    let network = start_host(ShareAccess::ReadOnly).await;
     let other = ShareName::try_from("other".to_string()).unwrap();
     let result = network.mount(&other).await;
     assert!(matches!(result, Err(ClientError::ShareNotOffered(_))));

@@ -1,16 +1,18 @@
+mod reading;
+mod writing;
+
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use netfiles_identity::NodeId;
 use netfiles_proto::{
-    Data, DirEntry, DirPage, Entry, FileId, FileKind, FsError, FsStats, Hello, HelloReply,
-    MAX_DIR_PAGE_ENTRIES, MAX_READ_LEN, PROTOCOL_VERSION, Reply, Request, Response, ShareName,
-    ShareRoot, Welcome,
+    Entry, FileId, FileKind, FsError, Hello, HelloReply, PROTOCOL_VERSION, Request, Response,
+    ShareName, ShareRoot, Welcome,
 };
 
 use crate::attrs::{attrs_of, shareable_kind};
 use crate::error::FileTableError;
+use crate::file_locks::FileLocks;
 use crate::file_table::{FileLocation, FileTable};
 use crate::io_error::to_fs_error;
 use crate::names::NameRules;
@@ -21,6 +23,7 @@ pub struct Host {
     shares: HashMap<ShareName, Share>,
     peers: HashMap<NodeId, PeerAccess>,
     files: FileTable,
+    locks: FileLocks,
     names: NameRules,
 }
 
@@ -42,11 +45,13 @@ impl Host {
                 return Err(HostError::DuplicateShare(name));
             }
         }
+        let names = NameRules::of_this_host();
         Ok(Self {
             shares: by_name,
             peers,
-            files: FileTable::open(file_table)?,
-            names: NameRules::of_this_host(),
+            files: FileTable::open(file_table, names.name_case())?,
+            locks: FileLocks::new(),
+            names,
         })
     }
 
@@ -67,12 +72,13 @@ impl Host {
         let mut shares: Vec<ShareRoot> = self
             .shares
             .keys()
-            .filter(|name| access.can_read(name))
             .filter_map(|name| {
-                let root = self.files.id_of(name, &RelativePath::root());
+                let level = access.level(name)?;
+                let root = self.files.file_at(name, &RelativePath::root());
                 root.map_err(log_table_error).ok().map(|root| ShareRoot {
                     name: name.clone(),
-                    root,
+                    root: root.id,
+                    access: level,
                 })
             })
             .collect();
@@ -91,6 +97,28 @@ impl Host {
             Request::ReadDir { dir, cursor } => self.read_dir(access, dir, cursor),
             Request::Read { file, offset, len } => self.read(access, file, offset, len),
             Request::StatFs { file } => self.stat_fs(access, file),
+            Request::Write {
+                file,
+                offset,
+                bytes,
+                expected,
+            } => self.write(access, file, offset, &bytes, expected),
+            Request::Create { parent, name, mode } => self.create(access, parent, &name, mode),
+            Request::Mkdir { parent, name, mode } => self.mkdir(access, parent, &name, mode),
+            Request::Unlink { parent, name } => self.unlink(access, parent, &name),
+            Request::Rmdir { parent, name } => self.rmdir(access, parent, &name),
+            Request::Rename {
+                from_parent,
+                from_name,
+                to_parent,
+                to_name,
+            } => self.rename(access, (from_parent, &from_name), (to_parent, &to_name)),
+            Request::SetAttr {
+                file,
+                changes,
+                expected,
+            } => self.set_attr(access, file, changes, expected),
+            Request::Fsync { file } => self.fsync(access, file),
         }
     }
 
@@ -105,19 +133,25 @@ impl Host {
         Ok(Resolved { share, path })
     }
 
+    fn resolve_writable(&self, access: &PeerAccess, file: FileId) -> Result<Resolved<'_>, FsError> {
+        let resolved = self.resolve(access, file)?;
+        access.require_write(resolved.share.name())?;
+        Ok(resolved)
+    }
+
     fn entry_at(&self, share: &Share, path: &RelativePath) -> Result<Entry, FsError> {
         let metadata = share
             .dir()
             .symlink_metadata(path.to_fs_path())
             .map_err(|error| to_fs_error(&error))?;
         let kind = shareable_kind(&metadata).ok_or(FsError::NotFound)?;
-        let file = self
+        let stored = self
             .files
-            .id_of(share.name(), path)
+            .file_at(share.name(), path)
             .map_err(log_table_error)?;
         Ok(Entry {
-            file,
-            attrs: attrs_of(kind, &metadata),
+            file: stored.id,
+            attrs: attrs_of(kind, &metadata, stored.generation),
         })
     }
 
@@ -129,107 +163,27 @@ impl Host {
         }
     }
 
-    fn lookup(&self, access: &PeerAccess, parent: FileId, name: &str) -> Response {
+    fn child_of(
+        &self,
+        access: &PeerAccess,
+        parent: FileId,
+        name: &str,
+    ) -> Result<Resolved<'_>, FsError> {
         self.names.validate(name)?;
-        let parent = self.resolve(access, parent)?;
+        let parent = self.resolve_writable(access, parent)?;
         self.require_directory(&parent)?;
-        let entry = self.entry_at(parent.share, &parent.path.join(name))?;
-        Ok(Reply::Entry(entry))
-    }
-
-    fn get_attr(&self, access: &PeerAccess, file: FileId) -> Response {
-        let resolved = self.resolve(access, file)?;
-        let entry = self.entry_at(resolved.share, &resolved.path)?;
-        Ok(Reply::Attrs(entry.attrs))
-    }
-
-    fn read_dir(&self, access: &PeerAccess, dir: FileId, cursor: Option<String>) -> Response {
-        let resolved = self.resolve(access, dir)?;
-        self.require_directory(&resolved)?;
-        let names = self.listed_names(&resolved)?;
-        let start = cursor.map_or(0, |cursor| {
-            names.partition_point(|name| name.as_str() <= cursor.as_str())
-        });
-        let end = names.len().min(start + MAX_DIR_PAGE_ENTRIES);
-        let page = &names[start..end];
-        let mut entries = Vec::with_capacity(page.len());
-        for name in page {
-            match self.entry_at(resolved.share, &resolved.path.join(name)) {
-                Ok(entry) => entries.push(DirEntry {
-                    name: name.clone(),
-                    entry,
-                }),
-                Err(FsError::NotFound) => continue,
-                Err(error) => return Err(error),
-            }
-        }
-        let next_cursor = (end < names.len()).then(|| page.last().cloned()).flatten();
-        Ok(Reply::DirPage(DirPage {
-            entries,
-            next_cursor,
-        }))
-    }
-
-    fn listed_names(&self, resolved: &Resolved<'_>) -> Result<Vec<String>, FsError> {
-        let to_fs = |error: std::io::Error| to_fs_error(&error);
-        let mut names = Vec::new();
-        for entry in resolved
-            .share
-            .dir()
-            .read_dir(resolved.path.to_fs_path())
-            .map_err(to_fs)?
-        {
-            let entry = entry.map_err(to_fs)?;
-            if let Ok(name) = entry.file_name().into_string()
-                && self.names.validate(&name).is_ok()
-            {
-                names.push(name);
-            }
-        }
-        names.sort_unstable();
-        Ok(names)
-    }
-
-    fn read(&self, access: &PeerAccess, file: FileId, offset: u64, len: u32) -> Response {
-        if len > MAX_READ_LEN {
-            return Err(FsError::InvalidArgument);
-        }
-        let resolved = self.resolve(access, file)?;
-        let entry = self.entry_at(resolved.share, &resolved.path)?;
-        if entry.attrs.kind == FileKind::Directory {
-            return Err(FsError::IsADirectory);
-        }
-        let to_fs = |error: std::io::Error| to_fs_error(&error);
-        let mut opened = resolved
-            .share
-            .dir()
-            .open(resolved.path.to_fs_path())
-            .map_err(to_fs)?;
-        let metadata = opened.metadata().map_err(to_fs)?;
-        opened.seek(SeekFrom::Start(offset)).map_err(to_fs)?;
-        let mut bytes = Vec::with_capacity(len as usize);
-        opened
-            .take(u64::from(len))
-            .read_to_end(&mut bytes)
-            .map_err(to_fs)?;
-        Ok(Reply::Data(Data {
-            bytes,
-            version: attrs_of(FileKind::File, &metadata).version,
-        }))
-    }
-
-    fn stat_fs(&self, access: &PeerAccess, file: FileId) -> Response {
-        let resolved = self.resolve(access, file)?;
-        let stats =
-            fs4::statvfs(resolved.share.root_path()).map_err(|error| to_fs_error(&error))?;
-        Ok(Reply::FsStats(FsStats {
-            total_bytes: stats.total_space(),
-            free_bytes: stats.available_space(),
-        }))
+        Ok(Resolved {
+            share: parent.share,
+            path: parent.path.join(name),
+        })
     }
 }
 
 fn log_table_error(error: FileTableError) -> FsError {
     tracing::error!(%error, "file table failed");
     FsError::Io
+}
+
+fn fs_error(error: std::io::Error) -> FsError {
+    to_fs_error(&error)
 }
