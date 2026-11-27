@@ -27,6 +27,10 @@ allow = [
 [licenses.private]
 ignore = true
 
+[[licenses.exceptions]]
+crate = "winx"
+allow = ["Apache-2.0 WITH LLVM-exception"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
