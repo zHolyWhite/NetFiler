@@ -1,0 +1,3 @@
+node-name = "Node name: {name}"
+node-id = "Node ID: {id}"
+error = "error: {details}"
