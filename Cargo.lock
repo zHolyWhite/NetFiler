@@ -695,6 +695,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "netfiles-client"
+version = "0.0.0"
+dependencies = [
+ "netfiles-identity",
+ "netfiles-net",
+ "netfiles-proto",
+ "thiserror",
+]
+
+[[package]]
 name = "netfiles-host"
 version = "0.0.0"
 dependencies = [
@@ -719,6 +729,19 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "netfiles-integration-tests"
+version = "0.0.0"
+dependencies = [
+ "netfiles-client",
+ "netfiles-host",
+ "netfiles-identity",
+ "netfiles-net",
+ "netfiles-proto",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

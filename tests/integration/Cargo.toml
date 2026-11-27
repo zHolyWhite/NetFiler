@@ -1,0 +1,21 @@
+[package]
+name = "netfiles-integration-tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[[test]]
+name = "read_only"
+path = "read_only.rs"
+
+[dev-dependencies]
+netfiles-client = { path = "../../crates/netfiles-client" }
+netfiles-host = { path = "../../crates/netfiles-host" }
+netfiles-identity = { path = "../../crates/netfiles-identity" }
+netfiles-net = { path = "../../crates/netfiles-net" }
+netfiles-proto = { path = "../../crates/netfiles-proto" }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }

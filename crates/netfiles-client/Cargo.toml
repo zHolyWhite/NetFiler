@@ -1,0 +1,13 @@
+[package]
+name = "netfiles-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+netfiles-identity = { path = "../netfiles-identity" }
+netfiles-net = { path = "../netfiles-net" }
+netfiles-proto = { path = "../netfiles-proto" }
+thiserror = "2.0.21"
