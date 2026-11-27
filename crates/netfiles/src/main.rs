@@ -10,7 +10,7 @@ use clap::Parser;
 use netfiles_identity::NodeKey;
 
 use crate::catalog::{Catalog, Message};
-use crate::cli::Cli;
+use crate::cli::{Cli, Command};
 use crate::config::Config;
 use crate::language::Language;
 use crate::paths::ConfigDir;
@@ -25,7 +25,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match show_identity(&catalog) {
+    let outcome = match cli.command {
+        Command::Id => show_identity(&catalog),
+    };
+    match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let details = format!("{error:#}");
