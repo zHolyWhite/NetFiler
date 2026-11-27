@@ -20,13 +20,30 @@ pub fn encode_unpadded(bytes: &[u8]) -> String {
     encoded
 }
 
+pub fn decode_unpadded(text: &str) -> Option<Vec<u8>> {
+    let mut decoded = Vec::with_capacity(text.len() * 5 / 8);
+    let mut buffer: u32 = 0;
+    let mut buffered_bits: u32 = 0;
+    for symbol in text.bytes() {
+        let value = ALPHABET.iter().position(|&known| known == symbol)?;
+        buffer = ((buffer << BITS_PER_SYMBOL) | value as u32) & 0xFFFF;
+        buffered_bits += BITS_PER_SYMBOL;
+        if buffered_bits >= 8 {
+            buffered_bits -= 8;
+            decoded.push((buffer >> buffered_bits) as u8);
+        }
+    }
+    let leftover = buffer & ((1 << buffered_bits) - 1);
+    (buffered_bits < BITS_PER_SYMBOL && leftover == 0).then_some(decoded)
+}
+
 fn symbol(bits: u32) -> char {
     char::from(ALPHABET[(bits & SYMBOL_MASK) as usize])
 }
 
 #[cfg(test)]
 mod tests {
-    use super::encode_unpadded;
+    use super::{decode_unpadded, encode_unpadded};
 
     #[test]
     fn matches_rfc4648_vectors_without_padding() {
@@ -41,6 +58,15 @@ mod tests {
         ];
         for (input, expected) in vectors {
             assert_eq!(encode_unpadded(input.as_bytes()), expected);
+            assert_eq!(decode_unpadded(expected).unwrap(), input.as_bytes());
         }
+    }
+
+    #[test]
+    fn rejects_unknown_symbols_and_non_canonical_endings() {
+        assert_eq!(decode_unpadded("MZ1W"), None);
+        assert_eq!(decode_unpadded("mzxq"), None);
+        assert_eq!(decode_unpadded("MZ"), None);
+        assert_eq!(decode_unpadded("M"), None);
     }
 }
