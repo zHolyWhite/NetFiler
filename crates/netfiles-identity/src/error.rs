@@ -15,4 +15,6 @@ pub enum IdentityError {
     },
     #[error("system random number generator failed: {0}")]
     Entropy(getrandom::Error),
+    #[error("cannot encode node key as PKCS#8: {0}")]
+    Pkcs8(ed25519_dalek::pkcs8::Error),
 }

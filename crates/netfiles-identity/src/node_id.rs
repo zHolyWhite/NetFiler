@@ -1,6 +1,6 @@
 use std::fmt;
 
-use ed25519_dalek::VerifyingKey;
+use ed25519_dalek::PUBLIC_KEY_LENGTH;
 use sha2::{Digest, Sha256};
 
 use crate::base32;
@@ -11,8 +11,8 @@ const SYMBOLS_PER_GROUP: usize = 4;
 pub struct NodeId([u8; 32]);
 
 impl NodeId {
-    pub fn from_public_key(key: &VerifyingKey) -> Self {
-        Self(Sha256::digest(key.as_bytes()).into())
+    pub fn from_public_key(key: &[u8; PUBLIC_KEY_LENGTH]) -> Self {
+        Self(Sha256::digest(key).into())
     }
 }
 

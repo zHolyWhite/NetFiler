@@ -2,6 +2,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
 
+use ed25519_dalek::pkcs8::EncodePrivateKey;
 use ed25519_dalek::{SECRET_KEY_LENGTH, SecretKey, SigningKey};
 
 use crate::{IdentityError, NodeId};
@@ -21,7 +22,12 @@ impl NodeKey {
     }
 
     pub fn node_id(&self) -> NodeId {
-        NodeId::from_public_key(&self.0.verifying_key())
+        NodeId::from_public_key(self.0.verifying_key().as_bytes())
+    }
+
+    pub fn to_pkcs8_der(&self) -> Result<Vec<u8>, IdentityError> {
+        let document = self.0.to_pkcs8_der().map_err(IdentityError::Pkcs8)?;
+        Ok(document.as_bytes().to_vec())
     }
 
     fn read_from(mut file: File, path: &Path) -> Result<Self, IdentityError> {
