@@ -9,5 +9,5 @@ publish.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 fuser = { version = "0.19.0", default-features = false }
 netfiles-client = { path = "../netfiles-client" }
-tokio = { version = "1.54.1", features = ["macros", "rt", "signal"] }
+tokio = { version = "1.54.1", features = ["macros", "rt"] }
 tracing = "0.1.44"

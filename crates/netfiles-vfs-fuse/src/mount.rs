@@ -2,15 +2,19 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use fuser::{Config, MountOption, Session};
+use fuser::{Config, MountOption, Session, SessionUnmounter};
 use netfiles_client::Client;
 use tokio::runtime::Handle;
-use tokio::signal::unix::{SignalKind, signal};
 
 use crate::attr::MountOwner;
 use crate::filesystem::NetFilesystem;
 
 const FILESYSTEM_NAME: &str = "netfiles";
+
+pub struct MountedShare {
+    session: Session<NetFilesystem>,
+    unmounter: SessionUnmounter,
+}
 
 fn read_only_options() -> Config {
     let mut config = Config::default();
@@ -26,19 +30,27 @@ fn read_only_options() -> Config {
     config
 }
 
-pub async fn mount_until_unmounted(client: Arc<Client>, mountpoint: &Path) -> io::Result<()> {
-    let owner = MountOwner::of_this_process()?;
-    let filesystem = NetFilesystem::new(client, Handle::current(), owner);
-    let mut session = Session::new(filesystem, mountpoint, &read_only_options())?;
-    let mut unmounter = session.unmount_callable();
-    let mut running = tokio::task::spawn_blocking(move || session.run());
-    let mut terminate = signal(SignalKind::terminate())?;
-    tracing::info!(mountpoint = %mountpoint.display(), "mounted");
-    tokio::select! {
-        finished = &mut running => return finished.map_err(io::Error::other)?,
-        interrupted = tokio::signal::ctrl_c() => interrupted?,
-        _ = terminate.recv() => {}
+impl MountedShare {
+    pub fn mount(client: Arc<Client>, mountpoint: &Path) -> io::Result<Self> {
+        let runtime = Handle::try_current().map_err(io::Error::other)?;
+        let owner = MountOwner::of_this_process()?;
+        let filesystem = NetFilesystem::new(client, runtime, owner);
+        let mut session = Session::new(filesystem, mountpoint, &read_only_options())?;
+        let unmounter = session.unmount_callable();
+        Ok(Self { session, unmounter })
     }
-    unmounter.unmount()?;
-    running.await.map_err(io::Error::other)?
+
+    pub async fn serve_until(self, stop: impl Future<Output = ()>) -> io::Result<()> {
+        let Self {
+            session,
+            mut unmounter,
+        } = self;
+        let mut running = tokio::task::spawn_blocking(move || session.run());
+        tokio::select! {
+            finished = &mut running => return finished.map_err(io::Error::other)?,
+            () = stop => {}
+        }
+        unmounter.unmount()?;
+        running.await.map_err(io::Error::other)?
+    }
 }

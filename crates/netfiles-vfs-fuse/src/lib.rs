@@ -10,4 +10,4 @@ mod mount;
 mod open_dirs;
 
 #[cfg(target_os = "linux")]
-pub use mount::mount_until_unmounted;
+pub use mount::MountedShare;

@@ -7,24 +7,49 @@ use crate::language::Language;
 const ENGLISH_SOURCE: &str = include_str!("../locales/en/messages.toml");
 const SPANISH_SOURCE: &str = include_str!("../locales/es/messages.toml");
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Message {
-    NodeName,
-    NodeId,
-    Error,
+macro_rules! messages {
+    ($($variant:ident => $key:literal,)*) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Message {
+            $($variant,)*
+        }
+
+        impl Message {
+            #[cfg(test)]
+            const ALL: &[Message] = &[$(Message::$variant,)*];
+
+            fn key(self) -> &'static str {
+                match self {
+                    $(Message::$variant => $key,)*
+                }
+            }
+        }
+    };
 }
 
-impl Message {
-    #[cfg(test)]
-    const ALL: [Message; 3] = [Message::NodeName, Message::NodeId, Message::Error];
-
-    fn key(self) -> &'static str {
-        match self {
-            Message::NodeName => "node-name",
-            Message::NodeId => "node-id",
-            Message::Error => "error",
-        }
-    }
+messages! {
+    NodeName => "node-name",
+    NodeId => "node-id",
+    Error => "error",
+    ConfigUnreadable => "config-unreadable",
+    ConfigInvalid => "config-invalid",
+    ConfigMissing => "config-missing",
+    ConfigDuplicateShare => "config-duplicate-share",
+    ConfigDuplicatePeer => "config-duplicate-peer",
+    ConfigDuplicatePeerId => "config-duplicate-peer-id",
+    ConfigUnknownAccessShare => "config-unknown-access-share",
+    ConfigUnknownMountPeer => "config-unknown-mount-peer",
+    HostNoShares => "host-no-shares",
+    HostNoPeers => "host-no-peers",
+    HostListening => "host-listening",
+    HostStopped => "host-stopped",
+    MountNothing => "mount-nothing",
+    MountUnknownPeer => "mount-unknown-peer",
+    MountPeerWithoutAddress => "mount-peer-without-address",
+    MountUnresolvedAddress => "mount-unresolved-address",
+    MountUnsupportedSystem => "mount-unsupported-system",
+    MountMounted => "mount-mounted",
+    MountUnmounted => "mount-unmounted",
 }
 
 pub struct Catalog(HashMap<String, String>);
@@ -84,7 +109,7 @@ mod tests {
     fn translations_use_the_same_placeholders() {
         let english = Catalog::for_language(Language::English).unwrap();
         let spanish = Catalog::for_language(Language::Spanish).unwrap();
-        for message in Message::ALL {
+        for &message in Message::ALL {
             assert_eq!(
                 placeholders(&english.0[message.key()]),
                 placeholders(&spanish.0[message.key()]),
