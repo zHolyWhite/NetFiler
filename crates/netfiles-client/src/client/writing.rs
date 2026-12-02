@@ -1,5 +1,6 @@
 use netfiles_proto::{
-    AttrChanges, Attrs, FileVersion, FsError, MAX_WRITE_LEN, Reply, Request, UnixMode,
+    AttrChanges, Attrs, FileVersion, FsError, InvalidationScope, MAX_WRITE_LEN, Reply, Request,
+    UnixMode,
 };
 
 use super::Client;
@@ -13,13 +14,15 @@ impl Client {
         name: &str,
         mode: UnixMode,
     ) -> Result<(Inode, Attrs), ClientError> {
+        let parent = self.file_of(parent)?;
         let request = Request::Create {
-            parent: self.file_of(parent)?,
+            parent,
             name: name.to_owned(),
             mode,
         };
         let entry = self.entry_reply(request).await?;
-        let inode = self.inodes.inode_of(entry.file);
+        self.forget(parent, InvalidationScope::Children);
+        let inode = self.shared.inodes.inode_of(entry.file);
         *self.versions.hold(inode).await = KnownVersion::Known(entry.attrs.version);
         Ok((inode, entry.attrs))
     }
@@ -30,29 +33,37 @@ impl Client {
         name: &str,
         mode: UnixMode,
     ) -> Result<(Inode, Attrs), ClientError> {
+        let parent = self.file_of(parent)?;
         let request = Request::Mkdir {
-            parent: self.file_of(parent)?,
+            parent,
             name: name.to_owned(),
             mode,
         };
         let entry = self.entry_reply(request).await?;
-        Ok((self.inodes.inode_of(entry.file), entry.attrs))
+        self.forget(parent, InvalidationScope::Children);
+        Ok((self.shared.inodes.inode_of(entry.file), entry.attrs))
     }
 
     pub async fn unlink(&self, parent: Inode, name: &str) -> Result<(), ClientError> {
+        let parent = self.file_of(parent)?;
         let request = Request::Unlink {
-            parent: self.file_of(parent)?,
+            parent,
             name: name.to_owned(),
         };
-        self.done_reply(request).await
+        let removed = self.done_reply(request).await;
+        self.forget(parent, InvalidationScope::Children);
+        removed
     }
 
     pub async fn rmdir(&self, parent: Inode, name: &str) -> Result<(), ClientError> {
+        let parent = self.file_of(parent)?;
         let request = Request::Rmdir {
-            parent: self.file_of(parent)?,
+            parent,
             name: name.to_owned(),
         };
-        self.done_reply(request).await
+        let removed = self.done_reply(request).await;
+        self.forget(parent, InvalidationScope::Children);
+        removed
     }
 
     pub async fn rename(
@@ -60,18 +71,23 @@ impl Client {
         (from_parent, from_name): (Inode, &str),
         (to_parent, to_name): (Inode, &str),
     ) -> Result<(), ClientError> {
+        let (from_parent, to_parent) = (self.file_of(from_parent)?, self.file_of(to_parent)?);
         let request = Request::Rename {
-            from_parent: self.file_of(from_parent)?,
+            from_parent,
             from_name: from_name.to_owned(),
-            to_parent: self.file_of(to_parent)?,
+            to_parent,
             to_name: to_name.to_owned(),
         };
-        self.done_reply(request).await
+        let renamed = self.done_reply(request).await;
+        self.forget(from_parent, InvalidationScope::Children);
+        self.forget(to_parent, InvalidationScope::Children);
+        renamed
     }
 
     pub async fn open_for_writing(&self, inode: Inode) -> Result<Attrs, ClientError> {
+        let file = self.file_of(inode)?;
         let mut held = self.versions.hold(inode).await;
-        let attrs = self.get_attr(inode).await?;
+        let attrs = self.fetch_attr(file).await?;
         *held = KnownVersion::Known(attrs.version);
         Ok(attrs)
     }
@@ -84,7 +100,8 @@ impl Client {
     ) -> Result<FileVersion, ClientError> {
         let file = self.file_of(inode)?;
         let mut held = self.versions.hold(inode).await;
-        let mut expected = self.expected_version(inode, &held).await?;
+        let mut expected = self.expected_version(file, &held).await?;
+        self.forget(file, InvalidationScope::Data);
         let mut position = offset;
         for chunk in bytes.chunks(MAX_WRITE_LEN as usize) {
             let request = Request::Write {
@@ -93,7 +110,9 @@ impl Client {
                 bytes: chunk.to_vec(),
                 expected,
             };
-            expected = match self.call(request).await {
+            let written = self.call(request).await;
+            self.forget(file, InvalidationScope::Data);
+            expected = match written {
                 Ok(Reply::Written(version)) => version,
                 Ok(_) => return Err(ClientError::UnexpectedReply),
                 Err(error) => return Err(mark_if_stale(&mut held, error)),
@@ -110,14 +129,22 @@ impl Client {
         let expected = match (*held, changes.size) {
             (KnownVersion::Known(version), _) => version,
             (KnownVersion::Stale, Some(_)) => return Err(FsError::Stale.into()),
-            _ => self.get_attr(inode).await?.version,
+            _ => self.fetch_attr(file).await?.version,
         };
         let request = Request::SetAttr {
             file,
             changes,
             expected,
         };
-        let attrs = match self.call(request).await {
+        let answered = self.call(request).await;
+        self.forget(
+            file,
+            match changes.size {
+                Some(_) => InvalidationScope::Data,
+                None => InvalidationScope::Attrs,
+            },
+        );
+        let attrs = match answered {
             Ok(Reply::Attrs(attrs)) => attrs,
             Ok(_) => return Err(ClientError::UnexpectedReply),
             Err(error) => return Err(mark_if_stale(&mut held, error)),
@@ -137,13 +164,13 @@ impl Client {
 
     async fn expected_version(
         &self,
-        inode: Inode,
+        file: netfiles_proto::FileId,
         held: &HeldVersion,
     ) -> Result<FileVersion, ClientError> {
         match **held {
             KnownVersion::Known(version) => Ok(version),
             KnownVersion::Stale => Err(FsError::Stale.into()),
-            KnownVersion::Unknown => Ok(self.get_attr(inode).await?.version),
+            KnownVersion::Unknown => Ok(self.fetch_attr(file).await?.version),
         }
     }
 }

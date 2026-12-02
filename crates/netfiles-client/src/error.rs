@@ -1,3 +1,6 @@
+use std::io;
+use std::path::PathBuf;
+
 use netfiles_proto::{FrameError, FsError, ProtocolVersion, ShareName};
 
 #[derive(Debug, thiserror::Error)]
@@ -21,4 +24,10 @@ pub enum ClientError {
     UnexpectedReply,
     #[error("inode {0} is not known")]
     UnknownInode(u64),
+    #[error("host is not reachable")]
+    Offline,
+    #[error("host did not answer in time")]
+    TimedOut,
+    #[error("cannot use the block cache at {path}")]
+    Cache { path: PathBuf, source: io::Error },
 }

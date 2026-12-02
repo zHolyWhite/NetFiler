@@ -11,7 +11,9 @@ netfiles-identity = { path = "../netfiles-identity" }
 netfiles-net = { path = "../netfiles-net" }
 netfiles-proto = { path = "../netfiles-proto" }
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["sync"] }
+tokio = { version = "1.54.1", features = ["sync", "fs", "time", "rt"] }
+tracing = "0.1.44"
 
 [dev-dependencies]
+tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["macros", "rt"] }

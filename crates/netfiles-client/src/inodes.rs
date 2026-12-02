@@ -36,6 +36,15 @@ impl InodeTable {
             .copied()
     }
 
+    pub fn known_inode(&self, file: FileId) -> Option<Inode> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .inodes
+            .get(&file)
+            .copied()
+    }
+
     pub fn inode_of(&self, file: FileId) -> Inode {
         let mut mapping = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(inode) = mapping.inodes.get(&file) {

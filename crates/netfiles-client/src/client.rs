@@ -1,25 +1,46 @@
+mod reading;
+mod supervisor;
 mod writing;
 
-use std::net::SocketAddr;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
-use netfiles_identity::NodeId;
-use netfiles_net::{Connection, Endpoint, RecvStream, SendStream, TlsCredentials, connect};
 use netfiles_proto::{
-    Attrs, Entry, FileId, FsStats, Hello, HelloReply, MAX_READ_LEN, NameCase, PROTOCOL_VERSION,
-    Reply, Request, Response, ShareAccess, ShareName, ShareRoot, Welcome, read_frame, write_frame,
+    Attrs, Entry, FileId, FsStats, InvalidationScope, NameCase, Reply, Request, ShareAccess,
 };
+use tokio::sync::{broadcast, watch};
 
 use crate::ClientError;
+use crate::blocks::{BlockCacheSettings, BlockStore, CacheUsage};
+use crate::fetching::FetchLocks;
 use crate::inodes::{Inode, InodeTable};
+use crate::link::{HostTarget, Link, LinkState};
+use crate::metadata::{Freshness, MetadataCache};
 use crate::versions::WriteVersions;
 
+const PENDING_CHANGES: usize = 256;
+
 pub struct Client {
-    connection: Connection,
-    _control: (SendStream, RecvStream),
+    shared: Arc<Shared>,
     name_case: NameCase,
     access: ShareAccess,
-    inodes: InodeTable,
     versions: WriteVersions,
+    sequential: Mutex<HashMap<Inode, u64>>,
+}
+
+pub(crate) struct Shared {
+    link: Link,
+    metadata: MetadataCache,
+    blocks: Option<BlockStore>,
+    fetching: FetchLocks,
+    inodes: InodeTable,
+    changes: broadcast::Sender<Changed>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Changed {
+    Inodes(Vec<Inode>),
+    Everything,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,39 +58,28 @@ pub struct DirListing {
 
 impl Client {
     pub async fn connect(
-        endpoint: &Endpoint,
-        credentials: &TlsCredentials,
-        host: NodeId,
-        address: SocketAddr,
-        share: &ShareName,
+        target: HostTarget,
+        cache: Option<BlockCacheSettings>,
     ) -> Result<Self, ClientError> {
-        let connection = connect(endpoint, credentials, host, address).await?;
-        let (mut send, mut recv) = connection.open_bi().await?;
-        write_frame(
-            &mut send,
-            &Hello {
-                version: PROTOCOL_VERSION,
-            },
-        )
-        .await?;
-        let welcome = match read_frame::<HelloReply>(&mut recv).await? {
-            HelloReply::Welcome(welcome) => welcome,
-            HelloReply::Unsupported { version } => {
-                return Err(ClientError::VersionMismatch {
-                    ours: PROTOCOL_VERSION,
-                    host: version,
-                });
-            }
-        };
-        let offered = offered_share(&welcome, share)?;
-        Ok(Self {
-            connection,
-            _control: (send, recv),
-            name_case: welcome.name_case,
-            access: offered.access,
-            inodes: InodeTable::with_root(offered.root),
+        let blocks = cache.as_ref().map(BlockStore::open).transpose()?;
+        let session = Link::open(&target).await?;
+        let shared = Arc::new(Shared {
+            link: Link::new(target, session.connection.clone()),
+            metadata: MetadataCache::default(),
+            blocks,
+            fetching: FetchLocks::default(),
+            inodes: InodeTable::with_root(session.share.root),
+            changes: broadcast::channel(PENDING_CHANGES).0,
+        });
+        let client = Self {
+            shared: shared.clone(),
+            name_case: session.welcome.name_case,
+            access: session.share.access,
             versions: WriteVersions::default(),
-        })
+            sequential: Mutex::default(),
+        };
+        tokio::spawn(supervisor::supervise(shared, session));
+        Ok(client)
     }
 
     pub fn name_case(&self) -> NameCase {
@@ -80,22 +90,46 @@ impl Client {
         self.access
     }
 
+    pub fn link_state(&self) -> LinkState {
+        self.shared.link.state()
+    }
+
+    pub fn watch_link(&self) -> watch::Receiver<LinkState> {
+        self.shared.link.watch_state()
+    }
+
+    pub fn cache_usage(&self) -> Option<CacheUsage> {
+        self.shared.blocks.as_ref().map(BlockStore::usage)
+    }
+
+    pub fn changes(&self) -> broadcast::Receiver<Changed> {
+        self.shared.changes.subscribe()
+    }
+
     pub async fn lookup(&self, parent: Inode, name: &str) -> Result<(Inode, Attrs), ClientError> {
-        let request = Request::Lookup {
-            parent: self.file_of(parent)?,
-            name: name.to_owned(),
+        let parent = self.file_of(parent)?;
+        let metadata = &self.shared.metadata;
+        let entry = match metadata.entry(parent, name, self.freshness()) {
+            Some(entry) => entry,
+            None => {
+                let since = metadata.epoch();
+                let request = Request::Lookup {
+                    parent,
+                    name: name.to_owned(),
+                };
+                let entry = self.entry_reply(request).await?;
+                metadata.store_entry(since, parent, name, entry);
+                entry
+            }
         };
-        let entry = self.entry_reply(request).await?;
-        Ok((self.inodes.inode_of(entry.file), entry.attrs))
+        Ok((self.shared.inodes.inode_of(entry.file), entry.attrs))
     }
 
     pub async fn get_attr(&self, inode: Inode) -> Result<Attrs, ClientError> {
-        let request = Request::GetAttr {
-            file: self.file_of(inode)?,
-        };
-        match self.call(request).await? {
-            Reply::Attrs(attrs) => Ok(attrs),
-            _ => Err(ClientError::UnexpectedReply),
+        let file = self.file_of(inode)?;
+        match self.shared.metadata.attrs(file, self.freshness()) {
+            Some(attrs) => Ok(attrs),
+            None => self.fetch_attr(file).await,
         }
     }
 
@@ -104,19 +138,29 @@ impl Client {
         dir: Inode,
         cursor: Option<String>,
     ) -> Result<DirListing, ClientError> {
-        let request = Request::ReadDir {
-            dir: self.file_of(dir)?,
-            cursor,
-        };
-        let Reply::DirPage(page) = self.call(request).await? else {
-            return Err(ClientError::UnexpectedReply);
+        let dir = self.file_of(dir)?;
+        let metadata = &self.shared.metadata;
+        let page = match metadata.page(dir, &cursor, self.freshness()) {
+            Some(page) => page,
+            None => {
+                let since = metadata.epoch();
+                let request = Request::ReadDir {
+                    dir,
+                    cursor: cursor.clone(),
+                };
+                let Reply::DirPage(page) = self.call(request).await? else {
+                    return Err(ClientError::UnexpectedReply);
+                };
+                metadata.store_page(since, dir, cursor, &page);
+                page
+            }
         };
         let entries = page
             .entries
             .into_iter()
             .map(|listed| ListedEntry {
                 name: listed.name,
-                inode: self.inodes.inode_of(listed.entry.file),
+                inode: self.shared.inodes.inode_of(listed.entry.file),
                 attrs: listed.entry.attrs,
             })
             .collect();
@@ -124,29 +168,6 @@ impl Client {
             entries,
             next_cursor: page.next_cursor,
         })
-    }
-
-    pub async fn read(&self, inode: Inode, offset: u64, len: u32) -> Result<Vec<u8>, ClientError> {
-        let file = self.file_of(inode)?;
-        let mut bytes = Vec::with_capacity(len as usize);
-        while bytes.len() < len as usize {
-            let done = bytes.len() as u64;
-            let chunk = (len - done as u32).min(MAX_READ_LEN);
-            let request = Request::Read {
-                file,
-                offset: offset + done,
-                len: chunk,
-            };
-            let Reply::Data(data) = self.call(request).await? else {
-                return Err(ClientError::UnexpectedReply);
-            };
-            let reached_end = data.bytes.len() < chunk as usize;
-            bytes.extend_from_slice(&data.bytes);
-            if reached_end {
-                break;
-            }
-        }
-        Ok(bytes)
     }
 
     pub async fn stat_fs(&self) -> Result<FsStats, ClientError> {
@@ -160,11 +181,40 @@ impl Client {
     }
 
     pub fn close(&self) {
-        self.connection.close(0u32.into(), b"unmounted");
+        self.shared.link.close();
+    }
+
+    fn freshness(&self) -> Freshness {
+        if self.shared.link.is_connected() {
+            Freshness::Recent
+        } else {
+            Freshness::AnyAge
+        }
+    }
+
+    async fn fetch_attr(&self, file: FileId) -> Result<Attrs, ClientError> {
+        let since = self.shared.metadata.epoch();
+        match self.call(Request::GetAttr { file }).await? {
+            Reply::Attrs(attrs) => {
+                self.shared.metadata.store_attrs(since, file, attrs);
+                Ok(attrs)
+            }
+            _ => Err(ClientError::UnexpectedReply),
+        }
+    }
+
+    fn forget(&self, file: FileId, scope: InvalidationScope) {
+        self.shared.metadata.invalidate(file, scope);
+        if scope == InvalidationScope::Data
+            && let Some(blocks) = &self.shared.blocks
+        {
+            blocks.forget_file(file);
+        }
     }
 
     fn file_of(&self, inode: Inode) -> Result<FileId, ClientError> {
-        self.inodes
+        self.shared
+            .inodes
             .file_of(inode)
             .ok_or(ClientError::UnknownInode(inode.0))
     }
@@ -184,21 +234,6 @@ impl Client {
     }
 
     async fn call(&self, request: Request) -> Result<Reply, ClientError> {
-        let (mut send, mut recv) = self.connection.open_bi().await?;
-        write_frame(&mut send, &request).await?;
-        let _ = send.finish();
-        let response: Response = read_frame(&mut recv).await?;
-        Ok(response?)
+        self.shared.link.call(request).await
     }
-}
-
-fn offered_share<'a>(
-    welcome: &'a Welcome,
-    share: &ShareName,
-) -> Result<&'a ShareRoot, ClientError> {
-    welcome
-        .shares
-        .iter()
-        .find(|offered| &offered.name == share)
-        .ok_or_else(|| ClientError::ShareNotOffered(share.clone()))
 }
