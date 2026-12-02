@@ -8,10 +8,10 @@ const ENGLISH_SOURCE: &str = include_str!("../locales/en/messages.toml");
 const SPANISH_SOURCE: &str = include_str!("../locales/es/messages.toml");
 
 macro_rules! messages {
-    ($($variant:ident => $key:literal,)*) => {
+    ($($(#[$attribute:meta])* $variant:ident => $key:literal,)*) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum Message {
-            $($variant,)*
+            $($(#[$attribute])* $variant,)*
         }
 
         impl Message {
@@ -50,6 +50,41 @@ messages! {
     MountUnsupportedSystem => "mount-unsupported-system",
     MountMounted => "mount-mounted",
     MountUnmounted => "mount-unmounted",
+    InitCreated => "init-created",
+    InitExisting => "init-existing",
+    InitNext => "init-next",
+    ShareAdded => "share-added",
+    ShareNotAFolder => "share-not-a-folder",
+    PairCode => "pair-code",
+    PairWaiting => "pair-waiting",
+    PairAccepted => "pair-accepted",
+    PairExpired => "pair-expired",
+    PairTooManyAttempts => "pair-too-many-attempts",
+    PairUnknownShare => "pair-unknown-share",
+    PairKnownWithoutAccess => "pair-known-without-access",
+    JoinUnresolvedAddress => "join-unresolved-address",
+    JoinRefused => "join-refused",
+    JoinPaired => "join-paired",
+    JoinNoShares => "join-no-shares",
+    JoinMountAdded => "join-mount-added",
+    JoinNext => "join-next",
+    StatusNothing => "status-nothing",
+    StatusRunning => "status-running",
+    StatusNotRunning => "status-not-running",
+    StatusConnected => "status-connected",
+    StatusReconnecting => "status-reconnecting",
+    StatusCache => "status-cache",
+    StatusHost => "status-host",
+    StatusMount => "status-mount",
+    ServiceInstalled => "service-installed",
+    ServiceRemoved => "service-removed",
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    ServiceLingerHint => "service-linger-hint",
+    #[cfg_attr(not(windows), allow(dead_code))]
+    ServiceNeedsAdmin => "service-needs-admin",
+    #[cfg_attr(any(target_os = "linux", windows), allow(dead_code))]
+    ServiceUnsupported => "service-unsupported",
+    McpNothing => "mcp-nothing",
 }
 
 pub struct Catalog(HashMap<String, String>);

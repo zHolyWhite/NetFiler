@@ -7,11 +7,17 @@ use netfiles_proto::ShareName;
 
 use crate::config::NodeName;
 use crate::language::Language;
+use crate::pairing_code::PairingCode;
+use crate::service_command::ServiceRole;
 
 const DEFAULT_LISTEN: &str = "0.0.0.0:7443";
 
 #[derive(Debug, Parser)]
-#[command(name = "netfiles", version)]
+#[command(
+    name = "netfiles",
+    version,
+    about = "Mount a folder of another machine as a local folder"
+)]
 pub struct Cli {
     #[arg(long, global = true, value_enum)]
     pub lang: Option<Language>,
@@ -22,14 +28,63 @@ pub struct Cli {
 #[derive(Debug, PartialEq, Eq, Subcommand)]
 pub enum Command {
     Id,
+    Init {
+        #[arg(long, value_parser = node_name)]
+        name: Option<NodeName>,
+    },
+    Share {
+        #[arg(value_parser = share_name)]
+        name: ShareName,
+        folder: PathBuf,
+    },
     Host {
         #[arg(long, default_value = DEFAULT_LISTEN)]
         listen: SocketAddr,
+    },
+    Pair {
+        #[arg(long = "share", value_parser = share_name)]
+        shares: Vec<ShareName>,
+        #[arg(long)]
+        read_only: bool,
+        #[arg(long)]
+        address: Option<String>,
+        #[arg(long, default_value = DEFAULT_LISTEN)]
+        listen: SocketAddr,
+    },
+    Join {
+        code: PairingCode,
+        #[arg(long)]
+        mount: Option<PathBuf>,
+        #[arg(long, requires = "mount", value_parser = share_name)]
+        share: Option<ShareName>,
     },
     Mount {
         #[arg(requires = "path")]
         target: Option<RemoteShare>,
         path: Option<PathBuf>,
+    },
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    Service {
+        #[command(subcommand)]
+        action: ServiceAction,
+    },
+    Mcp {
+        targets: Vec<RemoteShare>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum ServiceAction {
+    Install {
+        #[arg(value_enum)]
+        role: ServiceRole,
+    },
+    Uninstall {
+        #[arg(value_enum)]
+        role: ServiceRole,
     },
 }
 
@@ -47,10 +102,18 @@ impl FromStr for RemoteShare {
             .split_once('/')
             .ok_or_else(|| format!("{text:?} must look like peer/share"))?;
         Ok(Self {
-            peer: NodeName::try_from(peer.to_owned())?,
-            share: ShareName::try_from(share.to_owned()).map_err(|error| error.to_string())?,
+            peer: node_name(peer)?,
+            share: share_name(share)?,
         })
     }
+}
+
+fn node_name(text: &str) -> Result<NodeName, String> {
+    NodeName::try_from(text.to_owned())
+}
+
+fn share_name(text: &str) -> Result<ShareName, String> {
+    ShareName::try_from(text.to_owned()).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -59,8 +122,9 @@ mod tests {
 
     use clap::{CommandFactory, Parser};
 
-    use super::{Cli, Command};
+    use super::{Cli, Command, ServiceAction};
     use crate::language::Language;
+    use crate::service_command::ServiceRole;
 
     #[test]
     fn command_definition_is_consistent() {
@@ -109,5 +173,34 @@ mod tests {
         assert!(Cli::try_parse_from(["netfiles", "mount"]).is_ok());
         assert!(Cli::try_parse_from(["netfiles", "mount", "laptop/storage"]).is_err());
         assert!(Cli::try_parse_from(["netfiles", "mount", "laptop", "/mnt/net"]).is_err());
+    }
+
+    #[test]
+    fn parses_setup_commands() {
+        let share = Cli::try_parse_from(["netfiles", "share", "storage", "D:\\Data"]).unwrap();
+        assert!(matches!(share.command, Command::Share { .. }));
+        assert!(Cli::try_parse_from(["netfiles", "share", "bad name", "x"]).is_err());
+        let pair =
+            Cli::try_parse_from(["netfiles", "pair", "--share", "storage", "--read-only"]).unwrap();
+        let Command::Pair {
+            shares, read_only, ..
+        } = pair.command
+        else {
+            panic!("expected pair");
+        };
+        assert_eq!(shares.len(), 1);
+        assert!(read_only);
+        assert!(Cli::try_parse_from(["netfiles", "join", "not-a-code"]).is_err());
+        let service = Cli::try_parse_from(["netfiles", "service", "install", "mount"]).unwrap();
+        assert_eq!(
+            service.command,
+            Command::Service {
+                action: ServiceAction::Install {
+                    role: ServiceRole::Mount
+                }
+            }
+        );
+        let mcp = Cli::try_parse_from(["netfiles", "mcp", "laptop/storage"]).unwrap();
+        assert!(matches!(mcp.command, Command::Mcp { targets } if targets.len() == 1));
     }
 }

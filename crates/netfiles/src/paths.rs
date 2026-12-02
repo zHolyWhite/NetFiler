@@ -1,12 +1,16 @@
 use std::path::PathBuf;
 
 use anyhow::Context;
+use netfiles_identity::NodeId;
+use netfiles_proto::ShareName;
 
 const APP_DIR_NAME: &str = "netfiles";
 
 pub struct ConfigDir(PathBuf);
 
 pub struct StateDir(PathBuf);
+
+pub struct CacheDir(PathBuf);
 
 impl ConfigDir {
     pub fn for_current_user() -> anyhow::Result<Self> {
@@ -33,5 +37,21 @@ impl StateDir {
 
     pub fn file_table(&self) -> PathBuf {
         self.0.join("files.redb")
+    }
+
+    pub fn status_dir(&self) -> PathBuf {
+        self.0.join("status")
+    }
+}
+
+impl CacheDir {
+    pub fn for_current_user() -> anyhow::Result<Self> {
+        let system_cache =
+            dirs::cache_dir().context("cannot determine the cache directory of this system")?;
+        Ok(Self(system_cache.join(APP_DIR_NAME)))
+    }
+
+    pub fn blocks_of(&self, host: &NodeId, share: &ShareName) -> PathBuf {
+        self.0.join(host.to_string()).join(share.as_str())
     }
 }

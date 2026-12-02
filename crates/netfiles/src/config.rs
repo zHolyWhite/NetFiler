@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use netfiles_identity::NodeId;
 use netfiles_proto::ShareName;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::byte_size::ByteSize;
 
 use crate::catalog::{Catalog, Message};
 
@@ -48,7 +50,7 @@ pub struct PeerSection {
     pub access: HashMap<ShareName, AccessLevel>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AccessLevel {
     ReadOnly,
@@ -61,6 +63,8 @@ pub struct MountSection {
     pub peer: NodeName,
     pub share: ShareName,
     pub path: PathBuf,
+    #[serde(default)]
+    pub cache_limit: Option<ByteSize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
@@ -99,6 +103,20 @@ impl Config {
 
     pub fn peer_named(&self, name: &NodeName) -> Option<&PeerSection> {
         self.peer.iter().find(|peer| &peer.name == name)
+    }
+
+    pub fn peer_with_id(&self, id: &NodeId) -> Option<&PeerSection> {
+        self.peer.iter().find(|peer| &peer.id == id)
+    }
+
+    pub fn unused_peer_name(&self, wanted: &NodeName) -> NodeName {
+        (1..)
+            .map(|attempt| match attempt {
+                1 => wanted.clone(),
+                n => NodeName(format!("{}-{n}", wanted.0)),
+            })
+            .find(|name| self.peer_named(name).is_none())
+            .unwrap_or_else(|| wanted.clone())
     }
 
     fn parse(text: &str, catalog: &Catalog) -> Result<Self, String> {
@@ -157,6 +175,28 @@ impl TryFrom<String> for NodeName {
     }
 }
 
+impl NodeName {
+    pub fn from_host_name(host_name: &str) -> Self {
+        let cleaned: String = host_name
+            .trim()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .take(MAX_NODE_NAME_LEN)
+            .collect();
+        Self::try_from(cleaned).unwrap_or_else(|_| Self("node".to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 impl fmt::Display for NodeName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -208,6 +248,45 @@ mod tests {
         .unwrap();
         assert_eq!(config.peer[0].address.as_deref(), Some("192.168.1.20:7443"));
         assert_eq!(config.mount[0].peer, NodeName("laptop".into()));
+    }
+
+    #[test]
+    fn reads_the_cache_limit_of_a_mount() {
+        let config = parse(&format!(
+            "[node]
+name = \"debian\"
+[[peer]]
+name = \"laptop\"
+id = \"{PEER_ID}\"
+[[mount]]
+peer = \"laptop\"
+share = \"storage\"
+path = \"/mnt/net\"
+cache_limit = \"5GiB\"
+"
+        ))
+        .unwrap();
+        assert_eq!(
+            config.mount[0].cache_limit.map(|limit| limit.0),
+            Some(5 << 30)
+        );
+    }
+
+    #[test]
+    fn picks_a_free_peer_name() {
+        let config = parse(&host_config(&format!(
+            "[[peer]]
+name = \"debian\"
+id = \"{PEER_ID}\"
+"
+        )))
+        .unwrap();
+        let wanted = NodeName("debian".into());
+        assert_eq!(config.unused_peer_name(&wanted).to_string(), "debian-2");
+        assert_eq!(
+            NodeName::from_host_name("My PC.local").to_string(),
+            "my-pc-local"
+        );
     }
 
     #[test]
