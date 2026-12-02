@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use netfiles_identity::NodeId;
@@ -11,6 +10,7 @@ use rustls::{
     SignatureScheme,
 };
 
+use crate::KnownPeers;
 use crate::certificate::node_id_of;
 
 #[derive(Debug)]
@@ -104,12 +104,12 @@ impl ServerCertVerifier for PinnedHost {
 
 #[derive(Debug)]
 pub struct KnownClients {
-    peers: HashSet<NodeId>,
+    peers: KnownPeers,
     signatures: HandshakeSignatures,
 }
 
 impl KnownClients {
-    pub fn new(peers: HashSet<NodeId>, provider: &CryptoProvider) -> Arc<Self> {
+    pub fn new(peers: KnownPeers, provider: &CryptoProvider) -> Arc<Self> {
         Arc::new(Self {
             peers,
             signatures: HandshakeSignatures::of(provider),
@@ -129,6 +129,59 @@ impl ClientCertVerifier for KnownClients {
         _now: UnixTime,
     ) -> Result<ClientCertVerified, Error> {
         require_known(end_entity, |id| self.peers.contains(id))?;
+        Ok(ClientCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _certificate: &CertificateDer<'_>,
+        _signed: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        Err(Error::PeerIncompatible(
+            PeerIncompatible::Tls13RequiredForQuic,
+        ))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signed: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        self.signatures.verify_tls13(message, certificate, signed)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        vec![SignatureScheme::ED25519]
+    }
+}
+
+#[derive(Debug)]
+pub struct AnyClient {
+    signatures: HandshakeSignatures,
+}
+
+impl AnyClient {
+    pub fn new(provider: &CryptoProvider) -> Arc<Self> {
+        Arc::new(Self {
+            signatures: HandshakeSignatures::of(provider),
+        })
+    }
+}
+
+impl ClientCertVerifier for AnyClient {
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        &[]
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _now: UnixTime,
+    ) -> Result<ClientCertVerified, Error> {
+        require_known(end_entity, |_| true)?;
         Ok(ClientCertVerified::assertion())
     }
 
