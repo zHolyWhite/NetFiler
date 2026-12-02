@@ -107,6 +107,33 @@ async fn cached_files_stay_readable_while_the_host_is_away() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn late_invalidations_keep_the_last_version_readable_offline() {
+    let mut network = start_host(ShareAccess::ReadOnly).await;
+    let root = network.share_dir.path().to_path_buf();
+    fs::write(root.join("edited.txt"), "first").unwrap();
+    let client = network.mount(&storage()).await.unwrap();
+    let (edited, _) = client.lookup(Inode::ROOT, "edited.txt").await.unwrap();
+    assert_eq!(client.read(edited, 0, 64).await.unwrap(), b"first");
+
+    fs::write(root.join("edited.txt"), "second").unwrap();
+    assert!(eventually(|| async { client.read(edited, 0, 64).await.unwrap() == b"second" }).await);
+    fs::write(root.join("edited.txt"), "second").unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    network.stop_host().await;
+    client
+        .watch_link()
+        .wait_for(|state| *state == LinkState::Reconnecting)
+        .await
+        .unwrap();
+    assert_eq!(client.read(edited, 0, 64).await.unwrap(), b"second");
+    assert_eq!(
+        client.lookup(Inode::ROOT, "edited.txt").await.unwrap().0,
+        edited
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_block_cache_survives_a_remount() {
     let network = start_host(ShareAccess::ReadOnly).await;
     fs::write(network.share_dir.path().join("kept.txt"), "kept").unwrap();

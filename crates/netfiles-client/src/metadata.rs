@@ -22,26 +22,28 @@ pub struct MetadataCache(Mutex<Known>);
 struct Known {
     epoch: u64,
     attrs: HashMap<FileId, Stamped<Attrs>>,
-    children: HashMap<FileId, HashMap<String, FileId>>,
+    children: HashMap<FileId, HashMap<String, Stamped<FileId>>>,
     pages: HashMap<FileId, HashMap<Option<String>, Stamped<DirPage>>>,
 }
 
 struct Stamped<T> {
     value: T,
     stored: Instant,
+    stale: bool,
 }
 
 impl<T: Clone> Stamped<T> {
-    fn new(value: T) -> Self {
+    fn new(value: T, stale: bool) -> Self {
         Self {
             value,
             stored: Instant::now(),
+            stale,
         }
     }
 
     fn usable(&self, freshness: Freshness) -> Option<T> {
         let usable = match freshness {
-            Freshness::Recent => self.stored.elapsed() < TRUSTED_FOR,
+            Freshness::Recent => !self.stale && self.stored.elapsed() < TRUSTED_FOR,
             Freshness::AnyAge => true,
         };
         usable.then(|| self.value.clone())
@@ -59,7 +61,7 @@ impl MetadataCache {
 
     pub fn entry(&self, parent: FileId, name: &str, freshness: Freshness) -> Option<Entry> {
         let known = self.known();
-        let file = *known.children.get(&parent)?.get(name)?;
+        let file = known.children.get(&parent)?.get(name)?.usable(freshness)?;
         let attrs = known.attrs.get(&file)?.usable(freshness)?;
         Some(Entry { file, attrs })
     }
@@ -75,50 +77,73 @@ impl MetadataCache {
 
     pub fn store_attrs(&self, since: Epoch, file: FileId, attrs: Attrs) {
         let mut known = self.known();
-        if known.epoch == since.0 {
-            known.attrs.insert(file, Stamped::new(attrs));
-        }
+        let stale = known.epoch != since.0;
+        known.attrs.insert(file, Stamped::new(attrs, stale));
     }
 
     pub fn store_entry(&self, since: Epoch, parent: FileId, name: &str, entry: Entry) {
         let mut known = self.known();
-        if known.epoch == since.0 {
-            known.remember(parent, name, entry);
-        }
+        let stale = known.epoch != since.0;
+        known.remember(parent, name, entry, stale);
     }
 
     pub fn store_page(&self, since: Epoch, dir: FileId, cursor: Option<String>, page: &DirPage) {
         let mut known = self.known();
-        if known.epoch != since.0 {
-            return;
-        }
+        let stale = known.epoch != since.0;
         for listed in &page.entries {
-            known.remember(dir, &listed.name, listed.entry);
+            known.remember(dir, &listed.name, listed.entry, stale);
         }
         known
             .pages
             .entry(dir)
             .or_default()
-            .insert(cursor, Stamped::new(page.clone()));
+            .insert(cursor, Stamped::new(page.clone(), stale));
     }
 
     pub fn invalidate(&self, file: FileId, scope: InvalidationScope) {
         let mut known = self.known();
         known.epoch += 1;
-        known.attrs.remove(&file);
+        if let Some(attrs) = known.attrs.get_mut(&file) {
+            attrs.stale = true;
+        }
         if scope == InvalidationScope::Children {
-            known.children.remove(&file);
-            known.pages.remove(&file);
+            for name in known
+                .children
+                .get_mut(&file)
+                .into_iter()
+                .flat_map(HashMap::values_mut)
+            {
+                name.stale = true;
+            }
+            for page in known
+                .pages
+                .get_mut(&file)
+                .into_iter()
+                .flat_map(HashMap::values_mut)
+            {
+                page.stale = true;
+            }
         }
     }
 
-    pub fn clear(&self) {
+    pub fn invalidate_all(&self) {
         let mut known = self.known();
-        let epoch = known.epoch + 1;
-        *known = Known {
-            epoch,
-            ..Known::default()
-        };
+        known.epoch += 1;
+        let Known {
+            attrs,
+            children,
+            pages,
+            ..
+        } = &mut *known;
+        attrs.values_mut().for_each(|attrs| attrs.stale = true);
+        children
+            .values_mut()
+            .flat_map(HashMap::values_mut)
+            .for_each(|name| name.stale = true);
+        pages
+            .values_mut()
+            .flat_map(HashMap::values_mut)
+            .for_each(|page| page.stale = true);
     }
 
     fn known(&self) -> std::sync::MutexGuard<'_, Known> {
@@ -127,12 +152,13 @@ impl MetadataCache {
 }
 
 impl Known {
-    fn remember(&mut self, parent: FileId, name: &str, entry: Entry) {
+    fn remember(&mut self, parent: FileId, name: &str, entry: Entry, stale: bool) {
         self.children
             .entry(parent)
             .or_default()
-            .insert(name.to_owned(), entry.file);
-        self.attrs.insert(entry.file, Stamped::new(entry.attrs));
+            .insert(name.to_owned(), Stamped::new(entry.file, stale));
+        self.attrs
+            .insert(entry.file, Stamped::new(entry.attrs, stale));
     }
 }
 
@@ -177,24 +203,37 @@ mod tests {
         assert!(cache.page(FileId(1), &None, Freshness::Recent).is_none());
         assert!(cache.entry(FileId(1), "a.txt", Freshness::Recent).is_none());
         assert!(cache.attrs(FileId(2), Freshness::Recent).is_some());
+        assert!(cache.page(FileId(1), &None, Freshness::AnyAge).is_some());
+        assert!(cache.entry(FileId(1), "a.txt", Freshness::AnyAge).is_some());
     }
 
     #[test]
-    fn answers_from_before_an_invalidation_are_dropped() {
+    fn answers_from_before_an_invalidation_are_only_kept_for_offline_use() {
         let cache = MetadataCache::default();
         let before = cache.epoch();
         cache.invalidate(FileId(9), InvalidationScope::Data);
         cache.store_attrs(before, FileId(2), attrs(1));
-        assert!(cache.attrs(FileId(2), Freshness::AnyAge).is_none());
+        assert!(cache.attrs(FileId(2), Freshness::Recent).is_none());
+        assert_eq!(cache.attrs(FileId(2), Freshness::AnyAge), Some(attrs(1)));
+        cache.store_attrs(cache.epoch(), FileId(2), attrs(2));
+        assert_eq!(cache.attrs(FileId(2), Freshness::Recent), Some(attrs(2)));
+    }
+
+    #[test]
+    fn invalidated_attrs_stay_available_offline() {
+        let cache = MetadataCache::default();
         cache.store_attrs(cache.epoch(), FileId(2), attrs(1));
+        cache.invalidate(FileId(2), InvalidationScope::Data);
+        assert!(cache.attrs(FileId(2), Freshness::Recent).is_none());
         assert_eq!(cache.attrs(FileId(2), Freshness::AnyAge), Some(attrs(1)));
     }
 
     #[test]
-    fn clearing_forgets_everything() {
+    fn invalidating_everything_keeps_values_for_offline_use() {
         let cache = MetadataCache::default();
         cache.store_attrs(cache.epoch(), FileId(2), attrs(1));
-        cache.clear();
-        assert!(cache.attrs(FileId(2), Freshness::AnyAge).is_none());
+        cache.invalidate_all();
+        assert!(cache.attrs(FileId(2), Freshness::Recent).is_none());
+        assert_eq!(cache.attrs(FileId(2), Freshness::AnyAge), Some(attrs(1)));
     }
 }

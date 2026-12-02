@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use netfiles_net::RecvStream;
-use netfiles_proto::{HostMessage, InvalidationScope, read_frame};
+use netfiles_proto::{HostMessage, read_frame};
 
 use super::{Changed, Shared};
 use crate::link::{LinkState, Session};
@@ -28,7 +28,7 @@ pub(super) async fn supervise(shared: Arc<Shared>, mut session: Session) {
         if shared.inodes.file_of(crate::Inode::ROOT) != Some(session.share.root) {
             tracing::warn!("host assigned a new id to the share root");
         }
-        shared.metadata.clear();
+        shared.metadata.invalidate_all();
         shared.link.resume(session.connection.clone());
         let _ = shared.changes.send(Changed::Everything);
         tracing::info!("reconnected to host");
@@ -62,7 +62,7 @@ impl Shared {
     fn apply(&self, message: HostMessage) {
         let changed = match message {
             HostMessage::InvalidateAll => {
-                self.metadata.clear();
+                self.metadata.invalidate_all();
                 Changed::Everything
             }
             HostMessage::Invalidate(invalidations) => {
@@ -70,11 +70,6 @@ impl Shared {
                 for invalidation in invalidations {
                     self.metadata
                         .invalidate(invalidation.file, invalidation.scope);
-                    if invalidation.scope == InvalidationScope::Data
-                        && let Some(blocks) = &self.blocks
-                    {
-                        blocks.forget_file(invalidation.file);
-                    }
                     inodes.extend(self.inodes.known_inode(invalidation.file));
                 }
                 Changed::Inodes(inodes)
