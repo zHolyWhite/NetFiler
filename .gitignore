@@ -1,1 +1,16 @@
 /target
+**/*.rs.bk
+*.pdb
+
+/.claude/
+/graphify-out/
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+*.redb
+.env
+*.key

@@ -39,3 +39,7 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+
+[[licenses.exceptions]]
+crate = "notify"
+allow = ["CC0-1.0"]
