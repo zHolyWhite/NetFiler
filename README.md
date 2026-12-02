@@ -93,4 +93,4 @@ Desde otra máquina también funciona por SSH: `ssh servidor netfiles mcp`.
 
 ## Licencia
 
-AGPL-3.0-or-later
+GPL-3.0-or-later
