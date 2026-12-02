@@ -8,6 +8,7 @@ use tokio::runtime::Handle;
 
 use crate::attr::MountOwner;
 use crate::filesystem::NetFilesystem;
+use crate::kernel_cache::forward_changes;
 
 const FILESYSTEM_NAME: &str = "netfiles";
 
@@ -37,8 +38,9 @@ impl MountedShare {
         let runtime = Handle::try_current().map_err(io::Error::other)?;
         let owner = MountOwner::of_this_process()?;
         let options = mount_options(client.access());
-        let filesystem = NetFilesystem::new(client, runtime, owner);
+        let filesystem = NetFilesystem::new(client.clone(), runtime, owner);
         let mut session = Session::new(filesystem, mountpoint, &options)?;
+        forward_changes(&client, session.notifier());
         let unmounter = session.unmount_callable();
         Ok(Self { session, unmounter })
     }

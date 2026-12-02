@@ -5,6 +5,7 @@ pub fn errno_of(error: &ClientError) -> Errno {
     match error {
         ClientError::Fs(fs_error) => errno_of_fs(*fs_error),
         ClientError::UnknownInode(_) => Errno::ENOENT,
+        ClientError::Offline | ClientError::TimedOut => Errno::EIO,
         other => {
             tracing::warn!(error = %other, "request to host failed");
             Errno::EIO
