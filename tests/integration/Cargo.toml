@@ -16,6 +16,10 @@ name = "writes"
 path = "writes.rs"
 
 [[test]]
+name = "cache"
+path = "cache.rs"
+
+[[test]]
 name = "fuse"
 path = "fuse.rs"
 
