@@ -1,3 +1,5 @@
+const SYMBOLS_PER_GROUP: usize = 4;
+const GROUP_SEPARATOR: char = '-';
 const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const BITS_PER_SYMBOL: u32 = 5;
 const SYMBOL_MASK: u32 = 0b1_1111;
@@ -18,6 +20,25 @@ pub fn encode_unpadded(bytes: &[u8]) -> String {
         encoded.push(symbol(buffer << (BITS_PER_SYMBOL - buffered_bits)));
     }
     encoded
+}
+
+pub fn grouped(encoded: &str) -> String {
+    let mut text = String::with_capacity(encoded.len() * 5 / 4);
+    for (index, symbol) in encoded.chars().enumerate() {
+        if index > 0 && index % SYMBOLS_PER_GROUP == 0 {
+            text.push(GROUP_SEPARATOR);
+        }
+        text.push(symbol);
+    }
+    text
+}
+
+pub fn ungrouped(text: &str) -> String {
+    text.trim()
+        .chars()
+        .filter(|c| *c != GROUP_SEPARATOR)
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
 }
 
 pub fn decode_unpadded(text: &str) -> Option<Vec<u8>> {

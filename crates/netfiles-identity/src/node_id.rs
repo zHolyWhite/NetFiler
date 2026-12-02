@@ -6,9 +6,6 @@ use sha2::{Digest, Sha256};
 
 use crate::base32;
 
-const SYMBOLS_PER_GROUP: usize = 4;
-const GROUP_SEPARATOR: char = '-';
-
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct NodeId([u8; 32]);
 
@@ -24,14 +21,7 @@ impl NodeId {
 
 impl fmt::Display for NodeId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let encoded = base32::encode_unpadded(&self.0);
-        for (index, symbol) in encoded.chars().enumerate() {
-            if index > 0 && index % SYMBOLS_PER_GROUP == 0 {
-                write!(f, "{GROUP_SEPARATOR}")?;
-            }
-            write!(f, "{symbol}")?;
-        }
-        Ok(())
+        f.write_str(&base32::grouped(&base32::encode_unpadded(&self.0)))
     }
 }
 
@@ -39,13 +29,7 @@ impl FromStr for NodeId {
     type Err = InvalidNodeId;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let symbols: String = text
-            .trim()
-            .chars()
-            .filter(|c| *c != GROUP_SEPARATOR)
-            .map(|c| c.to_ascii_uppercase())
-            .collect();
-        base32::decode_unpadded(&symbols)
+        base32::decode_unpadded(&base32::ungrouped(text))
             .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
             .map(Self)
             .ok_or_else(|| InvalidNodeId(text.to_owned()))
