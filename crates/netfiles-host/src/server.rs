@@ -1,9 +1,15 @@
 use std::sync::Arc;
 
 use netfiles_net::{Connection, Endpoint, RecvStream, SendStream, peer_node_id};
-use netfiles_proto::{FsError, Hello, HelloReply, Request, Response, read_frame, write_frame};
+use netfiles_proto::{
+    FsError, Hello, HelloReply, HostMessage, Invalidation, Request, Response, read_frame,
+    write_frame,
+};
+use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 
-use crate::{Host, PeerAccess};
+use crate::{Change, Host, PeerAccess};
+
+const MAX_BATCHED_CHANGES: usize = 256;
 
 const CLOSE_UNSUPPORTED_VERSION: u32 = 1;
 const CLOSE_UNKNOWN_PEER: u32 = 2;
@@ -26,11 +32,18 @@ async fn serve_connection(host: Arc<Host>, connection: Connection) {
         connection.close(CLOSE_UNKNOWN_PEER.into(), b"unknown peer");
         return;
     };
-    let Some(_control) = greet(&host, &access, &connection).await else {
+    let changes = host.subscribe();
+    let Some(control) = greet(&host, &access, &connection).await else {
         return;
     };
     tracing::info!(%peer, remote = %connection.remote_address(), "peer connected");
     let access = Arc::new(access);
+    tokio::spawn(forward_changes(
+        connection.clone(),
+        control,
+        changes,
+        access.clone(),
+    ));
     loop {
         match connection.accept_bi().await {
             Ok((send, recv)) => {
@@ -49,7 +62,7 @@ fn peer_access(
     connection: &Connection,
 ) -> Option<(netfiles_identity::NodeId, PeerAccess)> {
     let peer = peer_node_id(connection).ok()?;
-    let access = host.access_of(&peer)?.clone();
+    let access = host.access_of(&peer)?;
     Some((peer, access))
 }
 
@@ -89,4 +102,63 @@ async fn answer(
     if write_frame(&mut send, &response).await.is_ok() {
         let _ = send.finish();
     }
+}
+
+async fn forward_changes(
+    connection: Connection,
+    mut control: SendStream,
+    mut changes: broadcast::Receiver<Change>,
+    access: Arc<PeerAccess>,
+) {
+    loop {
+        let first = tokio::select! {
+            received = changes.recv() => received,
+            _ = connection.closed() => return,
+        };
+        let message = match first {
+            Ok(change) => batch(change, &mut changes, &access),
+            Err(RecvError::Lagged(_)) => Some(HostMessage::InvalidateAll),
+            Err(RecvError::Closed) => return,
+        };
+        if let Some(message) = message
+            && write_frame(&mut control, &message).await.is_err()
+        {
+            return;
+        }
+    }
+}
+
+fn batch(
+    first: Change,
+    pending: &mut broadcast::Receiver<Change>,
+    access: &PeerAccess,
+) -> Option<HostMessage> {
+    let mut invalidations: Vec<Invalidation> = Vec::new();
+    let mut next = Some(first);
+    let mut taken = 0;
+    while let Some(change) = next.take() {
+        match change {
+            Change::Everything => return Some(HostMessage::InvalidateAll),
+            Change::Files {
+                share,
+                invalidations: changed,
+            } => {
+                if access.level(&share).is_some() {
+                    invalidations.extend(changed);
+                }
+            }
+        }
+        taken += 1;
+        if taken == MAX_BATCHED_CHANGES {
+            break;
+        }
+        next = match pending.try_recv() {
+            Ok(change) => Some(change),
+            Err(TryRecvError::Lagged(_)) => return Some(HostMessage::InvalidateAll),
+            Err(TryRecvError::Empty | TryRecvError::Closed) => None,
+        };
+    }
+    invalidations.sort_by_key(|i| (i.file, i.scope as u8));
+    invalidations.dedup();
+    (!invalidations.is_empty()).then_some(HostMessage::Invalidate(invalidations))
 }

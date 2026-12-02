@@ -1,5 +1,6 @@
 mod access;
 mod attrs;
+mod changes;
 mod error;
 mod file_locks;
 mod file_table;
@@ -11,10 +12,13 @@ mod names;
 mod relative_path;
 mod server;
 mod share;
+mod watcher;
 
 pub use access::PeerAccess;
+pub use changes::Change;
 pub use error::HostError;
 pub use host::Host;
 pub use netfiles_proto::ShareAccess;
 pub use server::serve;
 pub use share::Share;
+pub use watcher::ShareWatchers;

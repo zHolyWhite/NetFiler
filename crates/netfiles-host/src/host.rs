@@ -3,14 +3,16 @@ mod writing;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::{PoisonError, RwLock};
 
 use netfiles_identity::NodeId;
 use netfiles_proto::{
-    Entry, FileId, FileKind, FsError, Hello, HelloReply, PROTOCOL_VERSION, Request, Response,
-    ShareName, ShareRoot, Welcome,
+    Entry, FileId, FileKind, FsError, Hello, HelloReply, InvalidationScope, PROTOCOL_VERSION,
+    Request, Response, ShareName, ShareRoot, Welcome,
 };
 
 use crate::attrs::{attrs_of, shareable_kind};
+use crate::changes::{Change, ChangeFeed};
 use crate::error::FileTableError;
 use crate::file_locks::FileLocks;
 use crate::file_table::{FileLocation, FileTable};
@@ -21,8 +23,9 @@ use crate::{HostError, PeerAccess, Share};
 
 pub struct Host {
     shares: HashMap<ShareName, Share>,
-    peers: HashMap<NodeId, PeerAccess>,
+    peers: RwLock<HashMap<NodeId, PeerAccess>>,
     files: FileTable,
+    changes: ChangeFeed,
     locks: FileLocks,
     names: NameRules,
 }
@@ -48,19 +51,58 @@ impl Host {
         let names = NameRules::of_this_host();
         Ok(Self {
             shares: by_name,
-            peers,
+            peers: RwLock::new(peers),
             files: FileTable::open(file_table, names.name_case())?,
+            changes: ChangeFeed::new(),
             locks: FileLocks::new(),
             names,
         })
     }
 
     pub fn known_peers(&self) -> HashSet<NodeId> {
-        self.peers.keys().copied().collect()
+        self.peers
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .copied()
+            .collect()
     }
 
-    pub fn access_of(&self, peer: &NodeId) -> Option<&PeerAccess> {
-        self.peers.get(peer)
+    pub fn access_of(&self, peer: &NodeId) -> Option<PeerAccess> {
+        self.peers
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(peer)
+            .cloned()
+    }
+
+    pub fn replace_peers(&self, peers: HashMap<NodeId, PeerAccess>) {
+        *self.peers.write().unwrap_or_else(PoisonError::into_inner) = peers;
+        self.changes.publish(Change::Everything);
+    }
+
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Change> {
+        self.changes.subscribe()
+    }
+
+    pub fn shares(&self) -> impl Iterator<Item = &Share> {
+        self.shares.values()
+    }
+
+    pub(crate) fn share_named(&self, name: &ShareName) -> Option<&Share> {
+        self.shares.get(name)
+    }
+
+    pub(crate) fn publish(&self, change: Change) {
+        self.changes.publish(change);
+    }
+
+    pub(crate) fn publish_files(&self, share: &ShareName, files: &[(FileId, InvalidationScope)]) {
+        self.changes.files(share, files);
+    }
+
+    pub(crate) fn known_file(&self, share: &Share, path: &RelativePath) -> Option<FileId> {
+        self.files.known_file(share.name(), path).ok().flatten()
     }
 
     pub fn greet(&self, access: &PeerAccess, hello: &Hello) -> HelloReply {

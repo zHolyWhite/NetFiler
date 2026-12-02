@@ -24,6 +24,16 @@ impl RelativePath {
         }
     }
 
+    pub fn parent(&self) -> Option<Self> {
+        if self.0.is_empty() {
+            return None;
+        }
+        Some(match self.0.rsplit_once('/') {
+            Some((parent, _)) => Self(parent.to_owned()),
+            None => Self::root(),
+        })
+    }
+
     pub fn components(&self) -> impl Iterator<Item = &str> {
         self.0.split('/').filter(|name| !name.is_empty())
     }
@@ -62,6 +72,15 @@ mod tests {
             path.to_fs_path(),
             ["docs", "plan.md"].iter().collect::<PathBuf>()
         );
+    }
+
+    #[test]
+    fn parent_walks_up_to_the_root() {
+        let path = RelativePath::root().join("a").join("b");
+        let parent = path.parent().unwrap();
+        assert_eq!(parent.as_stored(), "a");
+        assert_eq!(parent.parent(), Some(RelativePath::root()));
+        assert_eq!(RelativePath::root().parent(), None);
     }
 
     #[test]

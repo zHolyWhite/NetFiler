@@ -2,8 +2,8 @@ use std::io::{Seek, SeekFrom, Write};
 
 use cap_std::fs::OpenOptions;
 use netfiles_proto::{
-    AttrChanges, Attrs, Entry, FileId, FileKind, FileVersion, FsError, MAX_WRITE_LEN, Reply,
-    Response, UnixMode,
+    AttrChanges, Attrs, Entry, FileId, FileKind, FileVersion, FsError, InvalidationScope,
+    MAX_WRITE_LEN, Reply, Response, UnixMode,
 };
 
 use super::{Host, Resolved, fs_error, log_table_error};
@@ -32,9 +32,9 @@ impl Host {
         opened.seek(SeekFrom::Start(offset)).map_err(fs_error)?;
         opened.write_all(bytes).map_err(fs_error)?;
         drop(opened);
-        Ok(Reply::Written(
-            self.after_data_change(&target, file)?.version,
-        ))
+        let version = self.after_data_change(&target, file)?.version;
+        self.announce(&target, &[(file, InvalidationScope::Data)]);
+        Ok(Reply::Written(version))
     }
 
     pub(super) fn create(
@@ -50,6 +50,7 @@ impl Host {
             .dir()
             .open_with(child.path.to_fs_path(), &new_file_options(mode))
             .map_err(|error| creation_error(&child, error))?;
+        self.announce(&child, &[(parent, InvalidationScope::Children)]);
         Ok(Reply::Entry(self.entry_at(child.share, &child.path)?))
     }
 
@@ -66,17 +67,25 @@ impl Host {
             .dir()
             .create_dir_with(child.path.to_fs_path(), &new_dir_builder(mode))
             .map_err(fs_error)?;
+        self.announce(&child, &[(parent, InvalidationScope::Children)]);
         Ok(Reply::Entry(self.entry_at(child.share, &child.path)?))
     }
 
     pub(super) fn unlink(&self, access: &PeerAccess, parent: FileId, name: &str) -> Response {
         let child = self.child_of(access, parent, name)?;
-        self.regular_file(&child)?;
+        let removed = self.regular_file(&child)?;
         child
             .share
             .dir()
             .remove_file(child.path.to_fs_path())
             .map_err(fs_error)?;
+        self.announce(
+            &child,
+            &[
+                (parent, InvalidationScope::Children),
+                (removed.file, InvalidationScope::Data),
+            ],
+        );
         self.forget(&child)
     }
 
@@ -91,6 +100,13 @@ impl Host {
             .dir()
             .remove_dir(child.path.to_fs_path())
             .map_err(fs_error)?;
+        self.announce(
+            &child,
+            &[
+                (parent, InvalidationScope::Children),
+                (entry.file, InvalidationScope::Data),
+            ],
+        );
         self.forget(&child)
     }
 
@@ -105,7 +121,7 @@ impl Host {
         if source.share.name() != target.share.name() {
             return Err(FsError::CrossDevice);
         }
-        self.entry_at(source.share, &source.path)?;
+        let moved = self.entry_at(source.share, &source.path)?;
         require_replaceable(&target)?;
         source
             .share
@@ -119,6 +135,14 @@ impl Host {
         self.files
             .rename(source.share.name(), &source.path, &target.path)
             .map_err(log_table_error)?;
+        self.announce(
+            &source,
+            &[
+                (from_parent, InvalidationScope::Children),
+                (to_parent, InvalidationScope::Children),
+                (moved.file, InvalidationScope::Attrs),
+            ],
+        );
         Ok(Reply::Done)
     }
 
@@ -146,10 +170,17 @@ impl Host {
         if let Some(mtime) = changes.mtime {
             set_mtime(target.share.dir(), &path, mtime).map_err(fs_error)?;
         }
-        let attrs = match changes.size {
-            Some(_) => self.after_data_change(&target, file)?,
-            None => self.entry_at(target.share, &target.path)?.attrs,
+        let (attrs, scope) = match changes.size {
+            Some(_) => (
+                self.after_data_change(&target, file)?,
+                InvalidationScope::Data,
+            ),
+            None => (
+                self.entry_at(target.share, &target.path)?.attrs,
+                InvalidationScope::Attrs,
+            ),
         };
+        self.announce(&target, &[(file, scope)]);
         Ok(Reply::Attrs(attrs))
     }
 
@@ -171,6 +202,10 @@ impl Host {
     fn after_data_change(&self, target: &Resolved<'_>, file: FileId) -> Result<Attrs, FsError> {
         self.files.bump_generation(file).map_err(log_table_error)?;
         Ok(self.entry_at(target.share, &target.path)?.attrs)
+    }
+
+    fn announce(&self, changed: &Resolved<'_>, files: &[(FileId, InvalidationScope)]) {
+        self.changes.files(changed.share.name(), files);
     }
 
     fn forget(&self, removed: &Resolved<'_>) -> Response {

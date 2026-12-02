@@ -22,6 +22,11 @@ pub enum HostError {
     CreateStateDir { path: PathBuf, source: io::Error },
     #[error("file table operation failed")]
     FileTable(#[from] FileTableError),
+    #[error("cannot watch share {share} for local changes")]
+    Watch {
+        share: ShareName,
+        source: notify::Error,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]

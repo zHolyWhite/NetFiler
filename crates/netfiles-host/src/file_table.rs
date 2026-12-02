@@ -90,6 +90,15 @@ impl FileTable {
         self.assign_ids(share, paths)
     }
 
+    pub fn known_file(
+        &self,
+        share: &ShareName,
+        path: &RelativePath,
+    ) -> Result<Option<FileId>, FileTableError> {
+        let known = self.known_files(share, std::slice::from_ref(path))?;
+        Ok(known.map(|files| files[0].id))
+    }
+
     pub fn bump_generation(&self, file: FileId) -> Result<u64, FileTableError> {
         let write = self.database.begin_write()?;
         let next = {
@@ -347,6 +356,17 @@ mod tests {
             .unwrap();
         assert_eq!(files[0].id, known);
         assert_ne!(files[1].id, known);
+    }
+
+    #[test]
+    fn known_file_never_assigns_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let table = table(&dir, NameCase::Insensitive);
+        let storage = share("storage");
+        assert_eq!(table.known_file(&storage, &path("Docs")).unwrap(), None);
+        assert_eq!(table.known_file(&storage, &path("Docs")).unwrap(), None);
+        let id = table.file_at(&storage, &path("Docs")).unwrap().id;
+        assert_eq!(table.known_file(&storage, &path("docs")).unwrap(), Some(id));
     }
 
     #[test]

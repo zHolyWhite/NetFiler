@@ -13,9 +13,10 @@ fs4 = "1.1.0"
 netfiles-identity = { path = "../netfiles-identity" }
 netfiles-net = { path = "../netfiles-net" }
 netfiles-proto = { path = "../netfiles-proto" }
+notify = { version = "8.2.2", default-features = false }
 redb = "5.0.0"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["rt"] }
+tokio = { version = "1.54.1", features = ["rt", "sync", "macros", "time"] }
 tracing = "0.1.44"
 
 [dev-dependencies]
