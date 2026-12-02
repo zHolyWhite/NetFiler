@@ -155,3 +155,22 @@ pub struct FsStats {
     pub total_bytes: u64,
     pub free_bytes: u64,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InvalidationScope {
+    Attrs,
+    Data,
+    Children,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invalidation {
+    pub file: FileId,
+    pub scope: InvalidationScope,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HostMessage {
+    Invalidate(Vec<Invalidation>),
+    InvalidateAll,
+}
